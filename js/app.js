@@ -20,6 +20,8 @@ const els = {
   apiKey: document.querySelector("#apiKey"),
   apiKeyError: document.querySelector("#apiKeyError"),
   toggleApiKeyBtn: document.querySelector("#toggleApiKeyBtn"),
+  testApiKeyBtn: document.querySelector("#testApiKeyBtn"),
+  apiKeyTestResult: document.querySelector("#apiKeyTestResult"),
   dialogId: document.querySelector("#dialogId"),
   generateDialogIdBtn: document.querySelector("#generateDialogIdBtn"),
   voice: document.querySelector("#voice"),
@@ -1502,6 +1504,14 @@ function clearApiKeyError() {
     setHeroState(sessionId ? "已连接" : "未连接", sessionId ? "ok" : "");
     els.heroConnectText.textContent = sessionId ? "通话中" : "开始通话";
   }
+}
+
+// 显示 key 的头尾，方便确认「到底发出去了哪个 key」，但不会把完整 key 打到屏幕上
+function maskKey(value) {
+  const v = String(value || "").trim();
+  if (!v) return "(空)";
+  if (v.length <= 10) return `${v.slice(0, 2)}…（${v.length} 位）`;
+  return `${v.slice(0, 4)}…${v.slice(-4)}（${v.length} 位）`;
 }
 
 function requireApiKey() {
@@ -3166,7 +3176,7 @@ els.connectBtn.addEventListener("click", async () => {
     currentTurn = null;
     lastTurn = null;
     els.recordHint.textContent = "连接中，成功后将自动请求麦克风权限";
-    addMessage("tool", `dialog_id: ${createConfig.dialog_id || "(自动生成)"}\ntool_root: ${currentToolRoot() || "(未设置)"}`);
+    addMessage("tool", `dialog_id: ${createConfig.dialog_id || "(自动生成)"}\ntool_root: ${currentToolRoot() || "(未设置)"}\napi_key: ${maskKey(els.apiKey.value)}`);
     await connectVoice({
       api_key: els.apiKey.value.trim(),
       ...createConfig,
@@ -3276,6 +3286,48 @@ els.toggleApiKeyBtn.addEventListener("click", () => {
   els.toggleApiKeyBtn.setAttribute("aria-label", visible ? "显示 API Key" : "隐藏 API Key");
   els.toggleApiKeyBtn.setAttribute("title", visible ? "显示 API Key" : "隐藏 API Key");
   els.toggleApiKeyBtn.classList.toggle("is-visible", !visible);
+});
+
+// 验 Key：用 Worker 走真实的上游握手，几秒就知道这个 Key 行不行，
+// 不用每次都试一整轮通话才知道是 Key 的问题
+els.testApiKeyBtn.addEventListener("click", async () => {
+  const apiKey = els.apiKey.value.trim();
+  if (!apiKey) {
+    els.apiKeyTestResult.textContent = "先填 API Key";
+    els.apiKeyTestResult.className = "tools-json-status error";
+    els.apiKey.focus();
+    return;
+  }
+  els.testApiKeyBtn.disabled = true;
+  els.apiKeyTestResult.textContent = "正在测试…";
+  els.apiKeyTestResult.className = "tools-json-status";
+  try {
+    const resp = await fetch(apiPath("/api/check_key"), {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({api_key: apiKey}),
+    });
+    const data = await resp.json();
+    if (data.ok) {
+      els.apiKeyTestResult.textContent = data.message || "Key 有效";
+      els.apiKeyTestResult.className = "tools-json-status ready";
+      addMessage("tool", `Key 测试通过：${data.message || "有效"}`);
+    } else {
+      const text = [data.error, data.hint].filter(Boolean).join("\n");
+      els.apiKeyTestResult.textContent = data.error || "Key 无效";
+      els.apiKeyTestResult.className = "tools-json-status error";
+      addMessage("tool", `Key 测试失败：${text}`);
+      showErrorToast("Key 测试失败", text);
+    }
+  } catch (err) {
+    const text = err.message || String(err);
+    els.apiKeyTestResult.textContent = text;
+    els.apiKeyTestResult.className = "tools-json-status error";
+    addMessage("tool", `Key 测试失败：${text}`);
+    showErrorToast("Key 测试失败", text);
+  } finally {
+    els.testApiKeyBtn.disabled = false;
+  }
 });
 
 els.generateDialogIdBtn.addEventListener("click", () => {

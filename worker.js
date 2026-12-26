@@ -51,6 +51,9 @@ export default {
     if (url.pathname === "/voice") {
       return handleVoice(request, env);
     }
+    if (url.pathname === "/api/check_key") {
+      return handleCheckKey(request, env);
+    }
     if (url.pathname === "/api/voice_clone/train") {
       return handleCloneTrain(request, env);
     }
@@ -181,7 +184,8 @@ async function handleVoice(request, env) {
     }
     const sessionId = eventId();
     try {
-      console.log(`[voice] connecting upstream, key_len=${apiKey.length}`);
+      // 注意：不要把 key 的任何部分写进日志，Worker 端只记不含密钥的信息
+      console.log("[voice] connecting upstream");
       const resp = await fetch(UPSTREAM_URL, {
         headers: {
           Upgrade: "websocket",
@@ -311,6 +315,73 @@ function buildUpdate(d) {
   }
   if (Object.keys(extension).length) update.extension = extension;
   return update;
+}
+
+// ── Key 自检 ───────────────────────────────────────────────
+
+// 走真实的上游握手来验 Key —— 别的接口（比如声音复刻）权限范围可能不一样，
+// 只有握手成功才能说明这个 Key 真的能用于 Seeduplex。
+async function handleCheckKey(request, env) {
+  const data = await readJson(request);
+  const apiKey = String(data.api_key || "").trim();
+  if (!apiKey) return json({ok: false, error: "请先填写 API Key"}, 400, env);
+
+  let resp;
+  try {
+    resp = await fetch(UPSTREAM_URL, {
+      headers: {
+        Upgrade: "websocket",
+        "X-Api-Key": apiKey,
+        "X-Api-Connect-Id": eventId(),
+      },
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch (err) {
+    return json(
+      {ok: false, error: `连不上火山引擎：${err && err.name ? `${err.name}: ` : ""}${err && err.message ? err.message : String(err)}`},
+      502,
+      env,
+    );
+  }
+
+  if (resp.webSocket) {
+    try {
+      resp.webSocket.close();
+    } catch {
+      /* ignore */
+    }
+    return json(
+      {ok: true, message: "Key 有效，火山引擎已接受握手。"},
+      200,
+      env,
+    );
+  }
+
+  let detail = "";
+  try {
+    detail = (await resp.text()).slice(0, 500);
+  } catch {
+    detail = "";
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(detail);
+  } catch {
+    /* 不是 JSON就算了 */
+  }
+  const upstreamError = parsed && parsed.error ? parsed.error : null;
+  const message = upstreamError
+    ? `${upstreamError.message || "未知错误"}${upstreamError.code ? `（code ${upstreamError.code}）` : ""}`
+    : detail || `HTTP ${resp.status}`;
+
+  let hint = "";
+  if (resp.status === 401 || (upstreamError && upstreamError.code === 45000010)) {
+    hint =
+      "这个 Key 火山引擎不认。Seeduplex 要的是【语音技术】控制台发的 Key，" +
+      "不是方舟（ark- 开头）那个，也不是联网搜索控制台那个。";
+  }
+
+  return json({ok: false, status: resp.status, error: message, hint}, 200, env);
 }
 
 // ── 声音复刻（HTTP） ───────────────────────────────────────
