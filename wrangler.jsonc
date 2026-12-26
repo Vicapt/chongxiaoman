@@ -9,10 +9,11 @@
   // wrangler deploy 会自动把这条 CNAME 记录建好、并自动签发 TLS 证书。
   "routes": [
     { "pattern": "chongxiaoman.vicapt.top", "custom_domain": true }
-  ]
+  ],
 
-  // 可选：限制哪些站点能调用这个 Worker（逗号分隔）。不填 = 不限制。
-  // "vars": {
-  //   "ALLOWED_ORIGIN": "https://vicapt.github.io"
-  // }
+  // 限制哪些站点能调用这个 Worker（逗号分隔）。不填 = 谁都能调。
+  // 第一个是 GitHub Pages 上的正式站点，后两个是本地调试用的。
+  "vars": {
+    "ALLOWED_ORIGIN": "https://vicapt.github.io,http://localhost:8787,http://localhost:3000"
+  }
 }

@@ -1,8 +1,10 @@
 // 崇小满 · 部署配置
 //
-// 把下面这一行改成你部署到 Cloudflare Workers 之后的地址，例如：
+// 语音代理（Cloudflare Worker）的地址。已部署在自定义域名上：
 //
-//   window.CHONG_WORKER_BASE = "https://chongxiaoman-voice.你的子域.workers.dev";
+//   https://chongxiaoman.vicapt.top
+//
+// 为什么不用免费的 xxx.workers.dev：workers.dev 在国内被 DNS 污染，连不上。
 //
 // 留空 = 与网页同源（本地 `wrangler dev` 时用）。
 //
