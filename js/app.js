@@ -867,7 +867,7 @@ function syncWebSearchControls() {
   els.webSearchApiKeyField.hidden = !needsKey;
   els.webSearchApiKey.disabled = !needsKey;
   els.fillWebSearchKeyBtn.hidden = !needsKey;
-  els.webSearchApiKey.placeholder = needsKey ? "请输入 volc_websearch_api_key" : "联网关闭时无需填写";
+  els.webSearchApiKey.placeholder = needsKey ? "联网搜索控制台发的 Key（和上面的不是同一个）" : "联网关闭时无需填写";
 }
 
 // 联网搜索的 key 常常就是上面那个火山引擎 API Key，给个一键填入，省得找半天
@@ -880,29 +880,27 @@ els.fillWebSearchKeyBtn.addEventListener("click", () => {
   }
   els.webSearchApiKey.value = value;
   localStorage.setItem(WEBSEARCH_API_KEY_STORAGE_KEY, value);
-  addMessage("tool", "已把上方的火山引擎 API Key 填进「搜索 API Key」。");
+  addMessage("tool", "已把上方的 Key 填进「搜索 API Key」。");
 });
 
 // 搜索 key 填错地方是最常见的坑：报错时直接把光标带到那个框
 function requireWebSearchApiKey() {
   if (!els.enableWebSearch.checked || !webSearchTypeNeedsKey()) return "";
-  let value = els.webSearchApiKey.value.trim();
+  const value = els.webSearchApiKey.value.trim();
   if (!value) {
-    // 联网搜索用的 key 一般就是上面那个火山引擎(方舟) API Key，直接沿用，省得填两遍
-    value = els.apiKey.value.trim();
-    if (!value) {
-      syncWebSearchControls();
-      els.webSearchApiKey.focus();
-      els.webSearchApiKey.scrollIntoView({behavior: "smooth", block: "center"});
-      throw new Error(
-        `「联网类型」选了 ${els.webSearchType.value}，必须填「搜索 API Key」。\n` +
-          `它和页面最上面的「火山引擎 API Key」是两个不同的输入框。\n` +
-          `搜索 key 要填在左侧设置面板「联网类型」下面那个框里（已帮你定位过去）。`,
-      );
-    }
-    els.webSearchApiKey.value = value;
-    localStorage.setItem(WEBSEARCH_API_KEY_STORAGE_KEY, value);
-    addMessage("tool", "「搜索 API Key」留空，已自动沿用上方的火山引擎 API Key。");
+    syncWebSearchControls();
+    els.webSearchApiKey.focus();
+    els.webSearchApiKey.scrollIntoView({behavior: "smooth", block: "center"});
+    throw new Error(
+      `「联网类型」选了 ${els.webSearchType.value}，必须填「搜索 API Key」。\n\n` +
+        `这里其实有三个不同的 Key，别填混：\n` +
+        `· 页面最上面的「火山引擎 API Key」\n` +
+        `    火山引擎【语音技术】控制台发的，Seeduplex 实时语音用它\n` +
+        `· 这个「搜索 API Key」\n` +
+        `    火山引擎【联网搜索】控制台发的（console.volcengine.com/ask-echo/web-search），\n` +
+        `    联网搜索要单独开通、单独计费，和上面那个不是同一个 Key\n\n` +
+        `嫌麻烦就把「联网」开关关掉，不影响语音通话。`,
+    );
   }
   return value;
 }
