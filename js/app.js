@@ -1332,12 +1332,6 @@ function showHomePage() {
   els.callPage.hidden = true;
 }
 
-function showEndedPage() {
-  els.callPage.hidden = false;
-  els.app.classList.remove("call-mode");
-  els.app.classList.add("call-ended");
-}
-
 // 待机：通话断了也留在这一页（老人反应慢，别把人弹回主界面）
 function showStandbyPage() {
   els.callPage.hidden = false;
@@ -1591,10 +1585,6 @@ async function drainInputAudioBuffer({pace = true} = {}) {
   }
 }
 
-function startSilentAudio() {
-  startInputAudioFramePump();
-}
-
 function stopSilentAudio() {
   stopInputAudioFramePump();
 }
@@ -1644,12 +1634,18 @@ function currentDialogId() {
   return value;
 }
 
+// 提示词框被清空时也要有提示词 —— 空的人设等于把小满的人设拆了。
+function currentInstructions() {
+  const text = String(els.instructions.value || "").trim();
+  return text || DEFAULT_INSTRUCTIONS;
+}
+
 function currentRuntimeConfig() {
   return {
     ...currentOutputAudioConfig(),
     ...currentToolsConfig(),
     enable_music: els.enableMusic.checked && !isMusicForcedOffVoice(),
-    instructions: els.instructions.value,
+    instructions: currentInstructions(),
     location: currentLocationConfig(),
   };
 }
@@ -3637,7 +3633,7 @@ async function startVoiceSession({resume = false} = {}) {
     app_id: els.appId.value.trim(),
     ...createConfig,
     tool_root: currentToolRoot(),
-    instructions: els.instructions.value,
+    instructions: currentInstructions(),
     enable_tools: els.enableTools.checked,
     tools,
   });
