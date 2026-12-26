@@ -87,8 +87,8 @@ body {
 
 .call-visual {
   position: relative;
-  width: 330px;
-  height: 288px;
+  width: 340px;
+  height: 320px;
   margin: 0 auto 2px;
   filter: drop-shadow(0 22px 42px rgba(80, 96, 210, .16));
 }
@@ -100,8 +100,6 @@ body {
    所以统一用 left/top 50% + 负 margin 定位，
    transform 留给各自的动画，两边不打架。 */
 .call-avatar,
-.call-orbit,
-.call-bars,
 .call-avatar-glow {
   position: absolute;
   left: 50%;
@@ -110,126 +108,23 @@ body {
 }
 
 .call-avatar {
-  margin: -83px 0 0 -83px;
+  margin: -143px 0 0 -143px;
 }
 
-.call-orbit-aura {
+.call-avatar-glow {
   margin: -160px 0 0 -160px;
 }
 
-.call-orbit-one {
-  margin: -139px 0 0 -139px;
-}
-
-.call-orbit-two {
-  margin: -113px 0 0 -113px;
-}
-
-.call-orbit-scan {
-  margin: -146px 0 0 -146px;
-}
-
-.call-bars {
-  margin: -162px 0 0 -162px;
-}
-
-.call-avatar-glow {
-  margin: -95px 0 0 -95px;
-}
-
-.call-orbit {
-  border-radius: 50%;
-  pointer-events: none;
-}
-
-.call-orbit-aura {
-  width: 320px;
-  height: 320px;
-  border: 1px solid rgba(88, 114, 255, .12);
-  background:
-    radial-gradient(circle, rgba(255, 255, 255, 0) 50%, rgba(77, 107, 255, .11) 53%, rgba(123, 95, 255, .08) 62%, transparent 73%),
-    conic-gradient(from 90deg, transparent 0 12%, rgba(90, 223, 250, .18) 16%, transparent 24%, rgba(118, 36, 255, .16) 33%, transparent 45%, rgba(22, 100, 255, .22) 52%, transparent 63%, rgba(166, 106, 255, .18) 72%, transparent 100%);
-  filter: blur(.2px);
-  opacity: .88;
-  animation: orbitSpin 16s linear infinite, auraBreathe 3.4s ease-in-out infinite;
-}
-
-.call-orbit-one {
-  width: 278px;
-  height: 278px;
-  border: 1px solid rgba(79, 111, 255, .16);
-  background:
-    repeating-conic-gradient(from 4deg, rgba(87, 102, 255, .3) 0 1.8deg, transparent 1.8deg 12deg),
-    radial-gradient(circle, transparent 64%, rgba(255, 255, 255, .28) 65%, transparent 67%);
-  box-shadow:
-    inset 0 0 38px rgba(31, 56, 253, .1),
-    0 0 34px rgba(126, 111, 255, .12);
-  animation: pulseRing 2.8s ease-in-out infinite;
-}
-
-.call-orbit-two {
-  width: 226px;
-  height: 226px;
-  border: 1px solid rgba(166, 106, 255, .22);
-  background:
-    conic-gradient(from 0deg, transparent 0 12deg, rgba(22, 100, 255, .44) 12deg 18deg, transparent 18deg 42deg, rgba(166, 106, 255, .34) 42deg 52deg, transparent 52deg 86deg, rgba(90, 223, 250, .32) 86deg 92deg, transparent 92deg 100%),
-    radial-gradient(circle, rgba(255, 255, 255, .08), transparent 70%);
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 9px), #000 calc(100% - 8px));
-  mask: radial-gradient(farthest-side, transparent calc(100% - 9px), #000 calc(100% - 8px));
-  animation: orbitSpin 7s linear infinite;
-}
-
-.call-orbit-scan {
-  width: 292px;
-  height: 292px;
-  background: conic-gradient(from 0deg, transparent 0 72%, rgba(60, 86, 255, .56) 80%, rgba(166, 106, 255, .16) 86%, transparent 94% 100%);
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 4px));
-  mask: radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 4px));
-  filter: drop-shadow(0 0 10px rgba(82, 98, 255, .42));
-  animation: orbitSpin 3.8s linear infinite;
-}
-
-.call-bars {
-  width: 324px;
-  height: 324px;
-  border-radius: 50%;
-  animation: orbitSpin 22s linear infinite reverse;
-}
-
-.call-bars span {
-  position: absolute;
-  left: calc(50% - 2.5px);
-  top: 18px;
-  width: 5px;
-  height: 32px;
-  border-radius: 99px;
-  background: linear-gradient(180deg, rgba(31, 56, 253, .88), rgba(90, 223, 250, .28) 62%, rgba(166, 106, 255, 0));
-  box-shadow: 0 0 14px rgba(82, 98, 255, .34);
-  transform-origin: 2.5px 144px;
-  animation: speechBar 1.2s ease-in-out infinite;
-}
-
-.call-bars span:nth-child(1) { transform: rotate(0deg); animation-delay: -.1s; }
-.call-bars span:nth-child(2) { transform: rotate(30deg); animation-delay: -.38s; }
-.call-bars span:nth-child(3) { transform: rotate(60deg); animation-delay: -.72s; }
-.call-bars span:nth-child(4) { transform: rotate(90deg); animation-delay: -.24s; }
-.call-bars span:nth-child(5) { transform: rotate(120deg); animation-delay: -.54s; }
-.call-bars span:nth-child(6) { transform: rotate(150deg); animation-delay: -.86s; }
-.call-bars span:nth-child(7) { transform: rotate(180deg); animation-delay: -.3s; }
-.call-bars span:nth-child(8) { transform: rotate(210deg); animation-delay: -.68s; }
-.call-bars span:nth-child(9) { transform: rotate(240deg); animation-delay: -.14s; }
-.call-bars span:nth-child(10) { transform: rotate(270deg); animation-delay: -.46s; }
-.call-bars span:nth-child(11) { transform: rotate(300deg); animation-delay: -.8s; }
-.call-bars span:nth-child(12) { transform: rotate(330deg); animation-delay: -.58s; }
+/* 放射线/流光已按要求移除，只保留头像和呼吸光晕 */
 
 .call-avatar {
-  width: 166px;
-  height: 166px;
+  width: 286px;
+  height: 286px;
 }
 
 .call-avatar-glow {
-  width: 190px;
-  height: 190px;
+  width: 320px;
+  height: 320px;
   border-radius: 50%;
   background:
     radial-gradient(circle, rgba(255, 255, 255, .74) 0 48%, rgba(90, 223, 250, .26) 53%, rgba(166, 106, 255, .22) 64%, transparent 74%),
@@ -239,12 +134,13 @@ body {
 
 .call-avatar-face {
   position: relative;
-  width: 166px;
-  height: 166px;
+  width: 286px;
+  height: 286px;
   overflow: hidden;
-  border: 8px solid rgba(255, 255, 255, .9);
+  border: 10px solid rgba(255, 255, 255, .9);
   border-radius: 50%;
-  background: linear-gradient(135deg, #5adffa, #7c64ff 54%, #ff98d4);
+  /* 视频播不了的时候（部分手机浏览器不让自动播放）也有头像 */
+  background: #e9eee4 url("../assets/zhayanv2-poster.png") center / cover no-repeat;
   box-shadow: 0 16px 44px rgba(42, 67, 172, .2);
 }
 
@@ -567,37 +463,6 @@ body {
   transform: none;
 }
 
-.app.call-ended .call-orbit-aura,
-.app.call-ended .call-bars {
-  width: 232px;
-  height: 232px;
-  margin: -116px 0 0 -116px;
-}
-
-.app.call-ended .call-orbit-one {
-  width: 202px;
-  height: 202px;
-  margin: -101px 0 0 -101px;
-}
-
-.app.call-ended .call-orbit-two {
-  width: 164px;
-  height: 164px;
-  margin: -82px 0 0 -82px;
-}
-
-.app.call-ended .call-orbit-scan {
-  width: 212px;
-  height: 212px;
-  margin: -106px 0 0 -106px;
-}
-
-.app.call-ended .call-bars span {
-  top: 12px;
-  height: 24px;
-  transform-origin: 2.5px 104px;
-}
-
 .app.call-ended .call-avatar,
 .app.call-ended .call-avatar-face {
   width: 118px;
@@ -727,7 +592,8 @@ body {
   overflow: hidden;
   border: 8px solid rgba(255, 255, 255, .86);
   border-radius: 50%;
-  background: #e8e9ff;
+  /* 视频播不了时也显示头像 */
+  background: #e8e9ff url("../assets/zhayanv2-poster.png") center / cover no-repeat;
   box-shadow: 0 18px 40px rgba(55, 72, 141, .12);
 }
 
@@ -1981,59 +1847,24 @@ pre {
   }
 
   .call-visual {
-    width: 280px;
-    height: 236px;
-  }
-
-  .call-orbit-aura {
-    width: 272px;
-    height: 272px;
-    margin: -136px 0 0 -136px;
-  }
-
-  .call-bars {
-    width: 280px;
-    height: 280px;
-    margin: -140px 0 0 -140px;
-  }
-
-  .call-bars span {
-    top: 12px;
-    transform-origin: 2.5px 128px;
-  }
-
-  .call-orbit-one {
-    width: 240px;
-    height: 240px;
-    margin: -120px 0 0 -120px;
-  }
-
-  .call-orbit-two {
-    width: 198px;
-    height: 198px;
-    margin: -99px 0 0 -99px;
-  }
-
-  .call-orbit-scan {
-    width: 254px;
-    height: 254px;
-    margin: -127px 0 0 -127px;
+    width: 300px;
+    height: 290px;
   }
 
   .call-avatar,
   .call-avatar-face {
-    width: 136px;
-    height: 136px;
+    width: 214px;
+    height: 214px;
   }
 
   .call-avatar {
-    margin: -68px 0 0 -68px;
+    margin: -107px 0 0 -107px;
   }
 
   .call-avatar-glow {
-    width: 158px;
-    height: 158px;
-    margin: -79px 0 0 -79px;
+    width: 246px;
+    height: 246px;
+    margin: -123px 0 0 -123px;
   }
 
   .call-copy h2 {
@@ -2157,8 +1988,8 @@ pre {
 
   .call-profile-avatar {
     top: 66px;
-    width: 178px;
-    height: 178px;
+    width: 196px;
+    height: 196px;
     border-width: 10px;
   }
 
@@ -2354,7 +2185,7 @@ body{background:linear-gradient(135deg,#f1eee5,#e8efe8);overflow:auto;font-famil
 .call-orbit-two{background:conic-gradient(from 0deg,transparent 0 12deg,rgba(93,128,107,.42) 12deg 18deg,transparent 18deg 42deg,rgba(174,156,120,.32) 42deg 52deg,transparent 52deg 86deg,rgba(166,190,164,.4) 86deg 92deg,transparent 92deg 100%)}
 .call-orbit-scan{filter:drop-shadow(0 0 10px rgba(93,128,107,.28))}
 .call-bars span{background:linear-gradient(180deg,rgba(93,128,107,.85),rgba(166,190,164,.3) 62%,transparent);box-shadow:0 0 14px rgba(93,128,107,.22)}
-.call-avatar-face{border-color:#fffdf8;background:#e9eee4;box-shadow:0 16px 44px rgba(64,91,68,.16)}
+.call-avatar-face{border-color:#fffdf8;background:#e9eee4 url("../assets/zhayanv2-poster.png") center/cover no-repeat;box-shadow:0 16px 44px rgba(64,91,68,.16)}
 .hero-call-btn{box-shadow:0 12px 30px rgba(83,125,104,.22)}
 .hero-call-btn-bg{background:linear-gradient(96deg,#668b70,#496d58)}
 .call-copy h2{color:#2e4038}
@@ -2582,14 +2413,14 @@ body{background:linear-gradient(135deg,#f1eee5,#e8efe8);overflow:auto;font-famil
 }
 
 .app.immersive .call-profile-visual {
-  width: 320px;
-  height: 288px;
+  width: 340px;
+  height: 300px;
 }
 
 .app.immersive .call-profile-avatar {
-  top: 42px;
-  width: 210px;
-  height: 210px;
+  top: 46px;
+  width: 236px;
+  height: 236px;
   border-width: 10px;
 }
 

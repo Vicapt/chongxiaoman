@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>崇小满 · 实时语音</title>
-  <link rel="stylesheet" href="css/style.css?v=20261226-immersive">
+  <link rel="stylesheet" href="css/style.css?v=20261227-av">
 </head>
 <body>
   <main class="app">
@@ -12,33 +12,17 @@
       <div class="call-hero-bg" aria-hidden="true"></div>
       <div class="call-hero-content">
         <div class="call-visual" aria-hidden="true">
-          <div class="call-orbit call-orbit-aura"></div>
-          <div class="call-orbit call-orbit-one"></div>
-          <div class="call-orbit call-orbit-two"></div>
-          <div class="call-orbit call-orbit-scan"></div>
-          <div class="call-bars">
-            <span></span>
-            <span></span>
-            <span></span>
-            <span></span>
-            <span></span>
-            <span></span>
-            <span></span>
-            <span></span>
-            <span></span>
-            <span></span>
-            <span></span>
-            <span></span>
-          </div>
           <div class="call-avatar">
             <div class="call-avatar-glow"></div>
             <div class="call-avatar-face">
               <video
                 src="assets/zhayanv2.mp4"
+                poster="assets/zhayanv2-poster.png"
                 autoplay
                 muted
                 loop
                 playsinline
+                preload="auto"
               ></video>
             </div>
           </div>
@@ -68,10 +52,12 @@
             <div class="call-profile-avatar">
               <video
                 src="assets/zhayanv2.mp4"
+                poster="assets/zhayanv2-poster.png"
                 autoplay
                 muted
                 loop
                 playsinline
+                preload="auto"
               ></video>
             </div>
             <div class="call-bubble">
@@ -450,6 +436,6 @@
     </div>
   </div>
   <script src="js/config.js"></script>
-  <script src="js/app.js?v=20261226-immersive"></script>
+  <script src="js/app.js?v=20261227-av"></script>
 </body>
 </html>

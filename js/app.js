@@ -3891,3 +3891,32 @@ els.toolsJson.addEventListener("input", () => {
   setToolsJsonStatus("");
   scheduleSessionUpdate();
 });
+
+// ── 头像视频 ────────────────────────────────────────────────
+// 有些手机浏览器（微信内置浏览器、低电量模式、iOS 的自动播放限制）会拦掉
+// 自动播放，结果头像位置一片空白。这里做两件事：
+//   1. 页面加载后先试着播一次；
+//   2. 老人第一次碰屏幕时再试一次（被拦时这是唯一能解锁的办法）。
+// 视频实在放不出来的话，poster 静态图会顶上，头像不会空着。
+function ensureAvatarVideosPlay() {
+  const videos = Array.from(document.querySelectorAll(".call-avatar-face video, .call-profile-avatar video"));
+  if (!videos.length) return;
+  const tryPlay = () => {
+    videos.forEach(video => {
+      if (video.paused && typeof video.play === "function") {
+        const result = video.play();
+        if (result && typeof result.catch === "function") result.catch(() => {});
+      }
+    });
+  };
+  tryPlay();
+  ["pointerdown", "touchstart", "click"].forEach(type => {
+    window.addEventListener(type, tryPlay, {once: true, passive: true});
+  });
+  videos.forEach(video => {
+    video.addEventListener("error", () => {
+      addMessage("tool", "头像视频加载失败，已改用静态头像图。");
+    });
+  });
+}
+ensureAvatarVideosPlay();

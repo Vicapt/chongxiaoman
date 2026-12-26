@@ -47,6 +47,14 @@ npx wrangler deploy
 
 Worker 部署完，前端不用动（`js/config.js` 里的地址不变）。
 
+> ⚠️ **改完 worker.js 一定要重新 `wrangler deploy`。**
+> 网页是 git push 立刻生效，Worker 不是 —— 漏部署的话线上跑的还是旧版。
+> 踩过的坑：`audio.input.format` 的字段名要从 `sample_rate` 改成 `rate`，
+> 这个修复当时只提交了代码、没部署 Worker，结果模型完全听不见老人说话
+> （打招呼走的是文本通道，所以照样能听见，一度查不出问题）。
+> 排查这类问题时，先去「对话记录」里看 `session.create` 的 JSON：
+> 字段名不对，就说明线上 Worker 是旧版。
+
 ### 首次部署 / 换机器
 
 ```bash
