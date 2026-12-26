@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>崇小满 · 实时语音</title>
-  <link rel="stylesheet" href="css/style.css?v=20261227-av">
+  <link rel="stylesheet" href="css/style.css?v=20261227-av2">
 </head>
 <body>
   <main class="app">
@@ -154,7 +154,20 @@
       <label>
         <span>API Key<span class="field-note">（填 API Key Secret，不是 API Key ID）</span></span>
         <span class="secret-input">
-          <input id="apiKey" type="password" autocomplete="off" placeholder="火山引擎控制台 API Key 管理 → 长的那串 Secret">
+          <input
+            id="apiKey"
+            type="text"
+            class="is-masked"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            enterkeyhint="done"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            placeholder="火山引擎控制台 API Key 管理 → 长的那串 Secret"
+          >
+          <button id="pasteApiKeyBtn" type="button" class="paste-btn" aria-label="粘贴 API Key" title="粘贴 API Key">粘贴</button>
           <button id="toggleApiKeyBtn" type="button" aria-label="显示 API Key" title="显示 API Key">
             <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24">
               <path d="M2.06 12.35a1 1 0 0 1 0-.7C3.7 7.18 7.9 4 12 4s8.3 3.18 9.94 7.65a1 1 0 0 1 0 .7C20.3 16.82 16.1 20 12 20s-8.3-3.18-9.94-7.65Z"/>
@@ -436,6 +449,6 @@
     </div>
   </div>
   <script src="js/config.js"></script>
-  <script src="js/app.js?v=20261227-av"></script>
+  <script src="js/app.js?v=20261227-av2"></script>
 </body>
 </html>

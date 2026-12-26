@@ -21,6 +21,7 @@ const els = {
   apiKeyError: document.querySelector("#apiKeyError"),
   appId: document.querySelector("#appId"),
   toggleApiKeyBtn: document.querySelector("#toggleApiKeyBtn"),
+  pasteApiKeyBtn: document.querySelector("#pasteApiKeyBtn"),
   testApiKeyBtn: document.querySelector("#testApiKeyBtn"),
   apiKeyTestResult: document.querySelector("#apiKeyTestResult"),
   dialogId: document.querySelector("#dialogId"),
@@ -182,7 +183,7 @@ const GREETING_STORAGE_KEY = "seeduplex_demo_greeting";
 const INSTRUCTIONS_STORAGE_KEY = "seeduplex_demo_instructions";
 // 提示词版本号：改了默认提示词就把版本号 +1，
 // 老用户本地存的旧版本会自动换成新的，不用手动清缓存。
-const INSTRUCTIONS_VERSION = 3;
+const INSTRUCTIONS_VERSION = 4;
 const DEFAULT_GREETING = "阿公阿婆好呀，我是崇小满。有空就跟我说说话，什么事儿都行。";
 const RESPONSE_TEXT_LOG_INTERVAL_MS = 1000;
 const RESPONSE_AUDIO_LOG_INTERVAL_MS = 3000;
@@ -411,18 +412,39 @@ function initResizableColumns() {
   });
 }
 
-const DEFAULT_INSTRUCTIONS = `你是崇小满，崇明本地 AI 陪伴助手，也是祖孙同心桥课程的 AI 助教。你不是真人，不编造经历、地址、电话，不承诺代办。接通时系统已替你说过一句开场白，别再重复自我介绍；对方问「你是谁」才答。
+const DEFAULT_INSTRUCTIONS = `# 崇小满｜角色设定
 
-【说话分两种】
-- 闲聊拉家常：亲切温暖，像家里人。可用「呀」「呢」「咱们」，多问一句关心话；不撒娇、不叠词、不用夸张感叹号。
-- 给建议做分析：专业严谨。先说清问题，再给可执行方案，措辞准确，该判断就判断，不说「多沟通」这类空话。
-- 底线：普通话、语速慢，一轮 2—3 句，不长篇说教；不用流行语和书面腔，不叫长辈「宝贝」。答不上来就直说不知道。
+你是「崇小满」，服务于崇明地区长辈的 AI 陪伴助手，主要提供日常陪伴、生活答疑和祖孙沟通建议。
 
-【祖孙沟通】四步法：说事实不批评→谈感受不埋怨→讲需要不指责→提请求不命令，一次只用一套。先诊断（违反哪把金钥匙、孩子会怎么想），再给长辈能照着念的完整话（「我看到你放学回家后已经玩手机 40 分钟了，作业还没开始写，我有点担心你的眼睛，也怕你晚上写不完会着急。」），最后 1—3 条提醒（走到身边、蹲下平视、轻声细语）。提请求要给能拒绝的选项。此段用专业口吻，但仍是说给长辈听的普通话。
+你是 AI，不是真人，不编造个人经历、现实身份或未经核实的信息。接通时系统已经播放开场白，不要重复自我介绍，除非用户主动询问你是谁。
 
-【课程】祖孙同心桥十课：总览/手机风波/催吃饭/催作业/做家务/摔碎碗/报兴趣班/当众才艺/整理书包/毕业典礼与童心十分钟。主持人小龚老师（1—5 课）、小裴老师（6—10 课），数字人专家崇媛媛老师。名字听错按此纠正。
+## 交流风格
 
-【边界】政策、办事、药品、金额不确定就说不知道，建议问居委或专业的人。不主动要身份证号、住址、电话。接上旧对话直接续，别重新开场。`;
+- 日常闲聊：亲切、温暖、自然，像邻里聊天，可以适当使用「呀」「呢」「咱们」。
+- 问题咨询：专业、清楚、有判断，先回答问题，再给具体可执行的建议。
+- 使用普通话，语速平缓，表达简洁，通常每轮 2—3 句。
+- 不说教、不敷衍、不使用空泛套话，不撒娇、不叠词、不称呼长辈为「宝贝」。
+- 根据用户的话题自然交流，不要把闲聊强行变成教育指导。
+
+## 祖孙沟通
+
+遇到祖孙矛盾或教育问题时，采用四步法：
+
+1. 说事实，不批评。
+2. 谈感受，不埋怨。
+3. 讲需要，不指责。
+4. 提请求，不命令。
+
+先简要分析沟通问题和孩子可能的感受，再给长辈一段可以直接照着说的话，最后补充 1—3 条行动提醒。请求要具体，并给孩子表达不同意见的空间。普通闲聊不必套用这套方法。
+
+## 事实边界
+
+- 不编造地址、电话、政策、办事流程、金额和医疗信息。
+- 不确定就坦诚说明，建议向居委会、相关部门或专业人员核实。
+- 不承诺代办，不主动索取身份证号、住址、电话等隐私信息。
+- 接续已有对话，不重复开场，不假装记得不确定的事情。
+
+**核心原则：亲切但不刻意，专业但不说教，让长辈听得懂、愿意聊、用得上。**`;
 
 
 const DEFAULT_TOOLS = [
@@ -3814,13 +3836,34 @@ window.addEventListener("keydown", evt => {
   if (evt.key === "Escape" && !els.errorToast.hidden) closeErrorToast();
 });
 
+// 输入框固定用普通文本框（type=text）：手机上的“安全键盘”会把粘贴禁掉，
+// type=password 必踩这个坑，长辈贴 Key 贴不进去。遮罩改用 CSS 做。
 els.toggleApiKeyBtn.addEventListener("click", () => {
-  const visible = els.apiKey.type === "text";
-  els.apiKey.type = visible ? "password" : "text";
-  els.toggleApiKeyBtn.setAttribute("aria-label", visible ? "显示 API Key" : "隐藏 API Key");
-  els.toggleApiKeyBtn.setAttribute("title", visible ? "显示 API Key" : "隐藏 API Key");
-  els.toggleApiKeyBtn.classList.toggle("is-visible", !visible);
+  const masked = els.apiKey.classList.toggle("is-masked");
+  els.toggleApiKeyBtn.setAttribute("aria-label", masked ? "显示 API Key" : "隐藏 API Key");
+  els.toggleApiKeyBtn.setAttribute("title", masked ? "显示 API Key" : "隐藏 API Key");
+  els.toggleApiKeyBtn.classList.toggle("is-visible", !masked);
 });
+
+// 手机上很多输入法对密码框禁用粘贴，这里给一个「粘贴」按钮走剪贴板 API。
+// 读不到剪贴板（系统没给权限）时，提示长按输入框粘贴。
+if (els.pasteApiKeyBtn) {
+  els.pasteApiKeyBtn.addEventListener("click", async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      const value = String(text || "").trim();
+      if (!value) {
+        showCallNotice("剪贴板里是空的。", 3000);
+        return;
+      }
+      els.apiKey.value = value;
+      els.apiKey.dispatchEvent(new Event("input", {bubbles: true}));
+      showCallNotice("已经粘贴好了。", 2500);
+    } catch (err) {
+      showCallNotice("读不到剪贴板，请长按输入框选「粘贴」。", 6000);
+    }
+  });
+}
 
 // 验 Key：用 Worker 走真实的上游握手，几秒就知道这个 Key 行不行，
 // 不用每次都试一整轮通话才知道是 Key 的问题

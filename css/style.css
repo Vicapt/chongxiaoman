@@ -1158,8 +1158,33 @@ input[type="range"] {
 
 .secret-input {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 8px;
+}
+
+/* 输入框用普通文本框，手机的「安全键盘」才不会把粘贴禁掉；
+   遮罩交给 CSS，眼睛按钮控制露不露出来。 */
+.secret-input input.is-masked {
+  -webkit-text-security: disc;
+  text-security: disc;
+  letter-spacing: 1px;
+}
+
+.secret-input button.paste-btn,
+.settings .secret-input button.paste-btn {
+  width: auto;
+  min-width: 58px;
+  padding: 0 12px;
+  border: 1px solid rgba(93, 128, 107, .3);
+  border-radius: 10px;
+  color: #466b55;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.secret-input button.paste-btn:hover {
+  background: #f2f6f2;
 }
 
 .secret-input button {
@@ -1982,21 +2007,26 @@ pre {
   }
 
   .call-profile-visual {
-    width: 250px;
-    height: 286px;
+    width: 100%;
+    max-width: 300px;
+    height: 344px;
+    margin: 0 auto;
   }
 
   .call-profile-avatar {
-    top: 66px;
+    top: 132px;
     width: 196px;
     height: 196px;
     border-width: 10px;
   }
 
+  /* 手机上「连接中」这个小气泡要居中顶在头像上方，不能歪在头像右边 */
   .call-bubble {
-    right: -6px;
-    top: 18px;
-    min-width: 132px;
+    left: 50%;
+    right: auto;
+    top: 8px;
+    transform: translateX(-50%);
+    min-width: 150px;
     min-height: 104px;
     border-radius: 30px;
     padding: 16px;
@@ -2537,7 +2567,24 @@ body{background:linear-gradient(135deg,#f1eee5,#e8efe8);overflow:auto;font-famil
   }
 
   .app.immersive .call-profile-visual {
+    width: 100%;
+    max-width: 320px;
+    height: 372px;
+    margin: 0 auto;
     transform: scale(.84);
+  }
+
+  .app.immersive .call-profile-avatar {
+    top: 148px;
+    width: 224px;
+    height: 224px;
+  }
+
+  .app.immersive .call-bubble {
+    left: 50%;
+    right: auto;
+    top: 10px;
+    transform: translateX(-50%);
   }
 }
 
