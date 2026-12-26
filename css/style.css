@@ -93,13 +93,48 @@ body {
   filter: drop-shadow(0 22px 42px rgba(80, 96, 210, .16));
 }
 
+/* 这些圆环/光晕层都绝对定位叠在中心。
+   注意：好几层比容器还大（容器 330×288，头像框 166×166），
+   而绝对定位的 inset:0 + margin:auto 对「比容器大」的元素不会居中 ——
+   会往右下溢出，圆心就偏了。
+   所以统一用 left/top 50% + 负 margin 定位，
+   transform 留给各自的动画，两边不打架。 */
 .call-avatar,
 .call-orbit,
 .call-bars,
 .call-avatar-glow {
   position: absolute;
-  inset: 0;
-  margin: auto;
+  left: 50%;
+  top: 50%;
+  margin: 0;
+}
+
+.call-avatar {
+  margin: -83px 0 0 -83px;
+}
+
+.call-orbit-aura {
+  margin: -160px 0 0 -160px;
+}
+
+.call-orbit-one {
+  margin: -139px 0 0 -139px;
+}
+
+.call-orbit-two {
+  margin: -113px 0 0 -113px;
+}
+
+.call-orbit-scan {
+  margin: -146px 0 0 -146px;
+}
+
+.call-bars {
+  margin: -162px 0 0 -162px;
+}
+
+.call-avatar-glow {
+  margin: -95px 0 0 -95px;
 }
 
 .call-orbit {
@@ -1898,11 +1933,13 @@ pre {
   .call-orbit-aura {
     width: 272px;
     height: 272px;
+    margin: -136px 0 0 -136px;
   }
 
   .call-bars {
     width: 280px;
     height: 280px;
+    margin: -140px 0 0 -140px;
   }
 
   .call-bars span {
@@ -1913,16 +1950,19 @@ pre {
   .call-orbit-one {
     width: 240px;
     height: 240px;
+    margin: -120px 0 0 -120px;
   }
 
   .call-orbit-two {
     width: 198px;
     height: 198px;
+    margin: -99px 0 0 -99px;
   }
 
   .call-orbit-scan {
     width: 254px;
     height: 254px;
+    margin: -127px 0 0 -127px;
   }
 
   .call-avatar,
@@ -1931,9 +1971,14 @@ pre {
     height: 136px;
   }
 
+  .call-avatar {
+    margin: -68px 0 0 -68px;
+  }
+
   .call-avatar-glow {
     width: 158px;
     height: 158px;
+    margin: -79px 0 0 -79px;
   }
 
   .call-copy h2 {

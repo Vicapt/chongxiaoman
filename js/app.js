@@ -143,6 +143,8 @@ let callStartedAt = 0;
 let callDurationTimer = null;
 let micMuted = false;
 let audioFrameTimer = null;
+// 下一帧应该发出的真实时刻（performance.now() 基准），用于自校正节拍
+let audioFrameNextAt = 0;
 let audioFrameChunks = [];
 let audioFrameBufferedBytes = 0;
 let heroConnectTimer = null;
@@ -1303,16 +1305,29 @@ function sendNextInputAudioFrame() {
     return;
   }
   queueAudio(nextInputAudioFrame());
+  scheduleNextInputAudioFrame();
 }
 
 function startInputAudioFramePump() {
   if (audioFrameTimer || !sessionId) return;
+  audioFrameNextAt = performance.now();
   sendNextInputAudioFrame();
-  audioFrameTimer = window.setInterval(sendNextInputAudioFrame, INPUT_AUDIO_FRAME_MS);
+}
+
+function scheduleNextInputAudioFrame() {
+  // 自校正的节拍器：按真实时间推进，落后了就重新对齐，
+  // 绝不把积压的帧一次性灌出去 —— 服务端对上行节奏很敏感，
+  // 发送速率偏离实时节奏会直接报错甚至断开会话。
+  const now = performance.now();
+  audioFrameNextAt += INPUT_AUDIO_FRAME_MS;
+  if (audioFrameNextAt < now) {
+    audioFrameNextAt = now + INPUT_AUDIO_FRAME_MS;
+  }
+  audioFrameTimer = window.setTimeout(scheduleNextInputAudioFrame, Math.max(0, audioFrameNextAt - now));
 }
 
 function stopInputAudioFramePump({clearBuffer = true} = {}) {
-  window.clearInterval(audioFrameTimer);
+  window.clearTimeout(audioFrameTimer);
   audioFrameTimer = null;
   if (clearBuffer) clearInputAudioBuffer();
 }
@@ -1759,6 +1774,11 @@ function handleVoiceMessage(msg) {
     lastRuntimeConfigKey = "";
     setConnected(false, {keepCallPage: keepCallPageOnDisconnect});
     keepCallPageOnDisconnect = false;
+    // 上游自己断的（不是我们主动挂断），得告诉用户为什么，别让人一头雾水
+    if (msg.reason === "upstream" && msg.message) {
+      addMessage("tool", msg.message);
+      showErrorToast("通话中断", msg.message, {duration: 0});
+    }
   }
 }
 
@@ -3230,8 +3250,18 @@ els.closeBtn.addEventListener("click", async () => {
   els.forceCommitBtn.disabled = true;
   setHeroState("正在关闭...", "connecting");
   logEventLine("up", "session.close", "");
+  // 主动挂断：发 session.close 之后不要急着断链，等上游回 session.closed 再收尾
   requestVoiceClose();
   els.recordHint.textContent = "等待 session.closed ack";
+  window.setTimeout(() => {
+    if (sessionId) {
+      addMessage("tool", "等待 session.closed 超时，本地直接断开");
+      closeVoiceSocket();
+      sessionId = "";
+      lastRuntimeConfigKey = "";
+      setConnected(false, {keepCallPage: true});
+    }
+  }, 4000);
 });
 
 els.callCloseBtn.addEventListener("click", evt => {

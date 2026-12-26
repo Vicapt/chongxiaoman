@@ -183,6 +183,10 @@ async function handleVoice(request, env) {
 
   let upstream = null;
   let closed = false;
+  // 用户主动挂断时置 true，用来区分「我们主动结束的」和「上游自己断的」
+  let closingOnPurpose = false;
+  // 上游已经回过 session.closed 回执
+  let upstreamClosedAck = false;
 
   const toBrowser = payload => {
     if (closed) return;
@@ -269,12 +273,15 @@ async function handleVoice(request, env) {
         break;
       }
       case "close":
+        // 主动挂断：先发 session.close，等上游回 session.closed 再断链。
+        // 官方文档说直接断开 WebSocket 会触发 ContextCanceled(55000001)，
+        // 所以这里等回执，最多等 3 秒兜底。
+        closingOnPurpose = true;
         toUpstream({type: "session.close"});
-        // 上游一般会回 session.closed 后自己断开；兜个底，别把浏览器挂在这儿
         setTimeout(() => {
-          toBrowser({type: "local.closed"});
+          toBrowser({type: "local.closed", reason: "hangup"});
           closeAll();
-        }, 1500);
+        }, 3000);
         break;
       default:
         break;
@@ -313,11 +320,27 @@ async function handleVoice(request, env) {
         parsed = {type: "local.unparsed", raw};
       }
       console.log(`[voice] upstream event ${parsed && parsed.type ? parsed.type : "?"}`);
+      if (parsed && parsed.type === "session.closed") {
+        // 上游确认了关闭，可以安全断链了
+        upstreamClosedAck = true;
+        if (closingOnPurpose) {
+          toBrowser({type: "local.closed", reason: "hangup"});
+          closeAll();
+          return;
+        }
+      }
       toBrowser({type: "upstream.event", event: parsed});
     });
     upstream.addEventListener("close", () => {
-      console.log("[voice] upstream closed");
-      toBrowser({type: "local.closed"});
+      console.log(`[voice] upstream closed (purpose=${closingOnPurpose})`);
+      // 区分「主动挂断」和「上游自己断了」—— 后者要给用户一个说得清的原因
+      toBrowser({
+        type: "local.closed",
+        reason: closingOnPurpose ? "hangup" : "upstream",
+        message: closingOnPurpose
+          ? ""
+          : "上游主动断开了会话（可能是服务端空闲超时，或音频上行节奏不合规）。可以重新发起通话再试。",
+      });
       closeAll();
     });
     upstream.addEventListener("error", () => {
@@ -341,9 +364,10 @@ function buildCreate(c) {
     model: c.model || MODEL,
     instructions: String(c.instructions || "").trim(),
     audio: {
-      input: {format: {type: c.input_format || "pcm", sample_rate: 16000}},
+      // 注意：字段名是 rate，不是 sample_rate（官方文档里写的就是 rate）
+      input: {format: {type: c.input_format || "pcm", rate: 16000}},
       output: {
-        format: {type: c.output_format || "ogg_opus", sample_rate: 24000},
+        format: {type: c.output_format || "ogg_opus", rate: 24000},
         voice: c.voice || DEFAULT_VOICE,
         speed: bounded(c.speed, -50, 100),
         loudness: bounded(c.loudness, -50, 100),
@@ -382,13 +406,17 @@ function buildUpdate(d) {
       model: d.model || MODEL,
       instructions: String(d.instructions || "").trim(),
       audio: {
+        // session.update 是全量覆盖，不是增量 —— audio.input 也得带上，
+        // 漏掉的话等于把上行音频格式清空了。
+        input: {format: {type: d.input_format || "pcm", rate: 16000}},
         output: {
-          format: {type: d.output_format || "ogg_opus", sample_rate: 24000},
+          format: {type: d.output_format || "ogg_opus", rate: 24000},
           voice,
           speed: bounded(d.speed, -50, 100),
           loudness: bounded(d.loudness, -50, 100),
         },
       },
+      tools: [],
     },
   };
   // 回传 session.id 就能接续上一次的上下文（服务端默认保留最近 20 轮）
