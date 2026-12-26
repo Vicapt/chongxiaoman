@@ -9,4 +9,4 @@
 // ⚠️ 这里只放 Worker 地址。火山引擎 API Key 由用户在网页上手动填写，
 //    永远不要写进这个文件、提交进仓库或贴进截图。
 
-window.CHONG_WORKER_BASE = "";
+window.CHONG_WORKER_BASE = "https://chongxiaoman.vicapt.top";

@@ -3,10 +3,16 @@
   // 网页本身由 GitHub Pages 托管，不走 Worker。
   "name": "chongxiaoman-voice",
   "main": "worker.js",
-  "compatibility_date": "2024-09-23"
+  "compatibility_date": "2024-09-23",
+
+  // workers.dev 在国内被 DNS 污染，连不上；所以绑自己的域名（跟 STILL 的 api.vicapt.top 一个路子）。
+  // wrangler deploy 会自动把这条 CNAME 记录建好、并自动签发 TLS 证书。
+  "routes": [
+    { "pattern": "chongxiaoman.vicapt.top", "custom_domain": true }
+  ]
 
   // 可选：限制哪些站点能调用这个 Worker（逗号分隔）。不填 = 不限制。
   // "vars": {
-  //   "ALLOWED_ORIGIN": "https://你的用户名.github.io"
+  //   "ALLOWED_ORIGIN": "https://vicapt.github.io"
   // }
 }
