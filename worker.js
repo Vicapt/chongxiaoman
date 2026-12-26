@@ -150,15 +150,18 @@ function upstreamFailureMessage(failures) {
   const joined = failures.map(f => `${f.body || ""} ${f.detail || ""}`).join(" ");
   if (/Invalid X-Api-Key/i.test(joined)) {
     hint =
-      "\n火山引擎没认出这个值。最常见的原因是填了 API Key ID 而不是 API Key Secret ——\n" +
-      "ID 只是标识符，能公开；Secret 才是密钥本体，控制台里长的那一串。\n" +
-      "（Secret 只在创建时明文显示一次，忘了就只能轮转/重建一把新的。）\n" +
-      "另外确认这把 Key 的权限限制里勾了「豆包语音」，方舟的 ark- 开头 Key 不能用在这里。";
+      "\n火山引擎没认出这个值。常见原因有三个：\n" +
+      "1. 填的是 API Key ID 而不是 Secret —— ID 只是标识符，Secret 才是密钥本体；\n" +
+      "2. 这把 Key 建在火山引擎统一的「密钥管理」页（火山方舟那套），豆包语音不认；\n" +
+      "3. 老式 Access Token 缺了配对的 App ID。\n" +
+      "正确做法：打开豆包语音控制台 console.volcengine.com/speech ——\n" +
+      "  先在「开通管理」里开通「端到端实时语音」模型（不开通会直接报错）；\n" +
+      "  再到「API管理」页创建 API Key，Secret 只明文显示一次，当场存住。";
   } else if (/grant not found/i.test(joined)) {
     hint =
       "\n火山引擎认出了这个 Key，但找不到对应的授权。\n" +
-      "如果是老版 Access Token，请在「App ID」里填同一个应用的 App ID；\n" +
-      "如果用的是新版 API Key，请确认权限限制里勾了「豆包语音」。";
+      "如果是老式 Access Token，请在「App ID」里填同一个应用的 App ID；\n" +
+      "如果用的是新版 API Key，请确认在「开通管理」里开通了「端到端实时语音」模型。";
   }
   return `上游连接失败：\n${lines.join("\n")}${hint}`;
 }
