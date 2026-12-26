@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>崇小满 · 实时语音</title>
-  <link rel="stylesheet" href="css/style.css?v=20261226-wake">
+  <link rel="stylesheet" href="css/style.css?v=20261226-immersive">
 </head>
 <body>
   <main class="app">
@@ -82,11 +82,16 @@
           <h1 id="callPageTitle">崇小满</h1>
           <p id="callDuration" class="call-duration">00:00</p>
           <p class="call-skills">我会认真听你说。</p>
+          <div class="subtitle-box" aria-live="polite">
+            <p id="subtitleUser" class="subtitle subtitle-user" hidden></p>
+            <p id="subtitleBot" class="subtitle subtitle-bot"></p>
+          </div>
           <p id="recordHint" class="call-mic-label" hidden></p>
           <p id="wakeHint" class="call-wake-hint" hidden>
             <span id="micWakeDot" class="mic-wake-dot" aria-hidden="true"></span>
-            <span class="wake-text">我还在这儿，你说话我就接着聊</span>
+            <span class="wake-text">我还在听着，您说话就好</span>
           </p>
+          <p id="callNotice" class="call-notice" role="status" aria-live="polite" hidden></p>
         </div>
 
         <div class="call-qa-panel">
@@ -123,7 +128,7 @@
               <path d="M3 5v5h5"/>
             </svg>
           </button>
-          <button id="callCloseBtn" class="call-control-btn hangup" type="button" aria-label="关闭通话" title="关闭通话">
+          <button id="callCloseBtn" class="call-control-btn hangup" type="button" aria-label="挂断并退出" title="挂断并退出，回到主页">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 2v10"/>
               <path d="M18.4 6.6a9 9 0 1 1-12.8 0"/>
@@ -135,6 +140,9 @@
         <p class="call-disclaimer">内容均由人工智能模型生成，不代表平台立场</p>
       </div>
     </section>
+
+    <button id="immersiveExitBtn" class="immersive-exit-btn" type="button" hidden>退出正式使用</button>
+    <button id="immersiveRecordsBtn" class="immersive-records-btn" type="button" hidden>对话记录</button>
 
     <div
       id="leftResizeHandle"
@@ -151,7 +159,10 @@
           <h1>崇小满 · 语音设置</h1>
           <p>输入 API Key 后即可连接实时语音</p>
         </div>
-        <span id="status" class="status">未连接</span>
+        <div class="title-row-actions">
+          <span id="status" class="status">未连接</span>
+          <button id="enterImmersiveBtn" class="secondary-btn" type="button">进入正式使用</button>
+        </div>
       </div>
 
       <label>
@@ -181,6 +192,21 @@
         <span class="field-note">只有当你的 Key 是老式的 Access Token（不是 API Key）时才需要填 ——<br>
           位置：火山引擎控制台 → 语音技术 → 应用 → 详情 → 鉴权信息，跟 Access Token 在同一页。<br>
           用新版 API Key 的话，这里留空就行。</span>
+      </label>
+
+      <label>
+        <span class="label-row">
+          小满开场白
+          <span class="tools-json-actions">
+            <button id="resetGreetingBtn" type="button" class="link-btn">恢复默认</button>
+          </span>
+        </span>
+        <input id="greetingText" type="text" autocomplete="off" placeholder="新会话接通时，小满先说的第一句话">
+        <span class="field-note">新会话接通后小满会先说这句话；待机唤醒重连时不重复说。</span>
+      </label>
+      <label class="check">
+        <input id="enableGreeting" type="checkbox" checked>
+        <span>接通时让小满先开口</span>
       </label>
 
       <label>
@@ -424,6 +450,6 @@
     </div>
   </div>
   <script src="js/config.js"></script>
-  <script src="js/app.js?v=20261226-wake"></script>
+  <script src="js/app.js?v=20261226-immersive"></script>
 </body>
 </html>

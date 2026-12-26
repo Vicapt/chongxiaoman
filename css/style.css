@@ -2381,6 +2381,335 @@ body{background:linear-gradient(135deg,#f1eee5,#e8efe8);overflow:auto;font-famil
 .call-live-panel,.call-qa-panel{border-color:#e8e4d9;background:#fffdf8}
 .call-control-btn{background:#edf2eb;color:#496b54}
 .call-control-btn.hangup{background:#a85e4c;color:white}
+
+/* ───────────────────────────────────────────────────────────
+   正式使用模式（全屏极简通话页）+ 字幕 + 待机唤醒
+   ─────────────────────────────────────────────────────────── */
+
+.title-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+
+/* 字幕：管理台里是普通气泡，正式使用里是大字幕 */
+.subtitle-box {
+  width: 100%;
+  max-width: 460px;
+  margin: 14px auto 0;
+  display: grid;
+  gap: 8px;
+  text-align: center;
+}
+
+.subtitle {
+  margin: 0;
+  padding: 9px 14px;
+  border-radius: 14px;
+  font-size: 16px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.subtitle-user {
+  background: rgba(255, 255, 255, .78);
+  color: #6b7280;
+  font-size: 14px;
+}
+
+.subtitle-bot {
+  background: rgba(93, 128, 107, .12);
+  color: #466b55;
+  font-weight: 700;
+}
+
+.subtitle-bot:empty {
+  display: none;
+}
+
+/* 待机：通话断了但人还留在这一页，麦克风继续听着 */
+.app.call-standby .call-profile-avatar {
+  filter: saturate(.92);
+}
+
+/* 待机时别再显示「通话中」，会让人以为还在计费通话 */
+.app.call-standby .call-duration::after {
+  content: "待机中";
+}
+
+.app.call-standby .call-duration::before {
+  background: #b45309;
+  box-shadow: 0 0 0 4px rgba(180, 83, 9, .12);
+}
+
+.app.call-standby .call-wake-hint {
+  font-size: 18px;
+}
+
+
+
+/* 小满的身份提示词是核心配置 —— 管理台里必须能看见、能改。
+   下面那段简化界面把 settings 里一堆字段藏了，这一项要放出来。 */
+.settings label:has(#instructions) {
+  display: block !important;
+}
+
+.settings label:has(#instructions) textarea {
+  min-height: 320px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* 通话页轻提示：不遮屏、不抢焦点 */
+.call-notice {
+  max-width: 460px;
+  margin: 10px auto 0;
+  padding: 9px 16px;
+  border-radius: 999px;
+  background: rgba(168, 94, 76, .12);
+  color: #a85e4c;
+  font-size: 15px;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.call-notice[hidden] {
+  display: none;
+}
+
+.app.immersive .call-notice {
+  max-width: 620px;
+  font-size: 17px;
+}
+
+
+/* 正式使用模式：对话记录默认收起，按需拉出来看 */
+.immersive-records-btn {
+  position: fixed;
+  top: 14px;
+  left: 16px;
+  z-index: 80;
+  padding: 9px 16px;
+  border: 1px solid rgba(93, 128, 107, .34);
+  border-radius: 999px;
+  background: rgba(255, 253, 248, .94);
+  color: #466b55;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.immersive-records-btn:hover {
+  background: #fffdf8;
+}
+
+.app.immersive.show-records .call-qa-panel {
+  display: grid !important;
+  position: fixed;
+  inset: 64px 16px 16px 16px;
+  z-index: 70;
+  grid-column: auto;
+  grid-row: auto;
+  border: 1px solid rgba(217, 222, 231, .9);
+  border-radius: 16px;
+  background: rgba(255, 253, 248, .98);
+  box-shadow: 0 24px 70px rgba(61, 82, 65, .18);
+}
+
+.app.immersive.show-records .call-qa-panel .messages {
+  padding: 14px;
+}
+
+
+/* 正式使用：整屏只有头像、字幕和几个大按钮 */
+.app.immersive {
+  width: 100vw;
+  height: 100vh;
+  min-height: 0;
+  margin: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+  background:
+    radial-gradient(90% 60% at 50% 6%, rgba(218, 232, 214, .85), transparent 62%),
+    linear-gradient(160deg, #fffdf8 0%, #f2f5ec 100%);
+}
+
+.app.immersive .settings,
+.app.immersive .workspace,
+.app.immersive .column-resizer,
+.app.immersive .call-qa-panel,
+.app.immersive .force-commit-tip,
+.app.immersive .call-disclaimer,
+.app.immersive .call-meter {
+  display: none !important;
+}
+
+.app.immersive .call-hero {
+  grid-column: 1;
+  grid-row: 1;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.app.immersive .call-page {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.app.immersive .call-shell {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.app.immersive .call-profile {
+  grid-column: 1;
+  grid-row: 1;
+  align-content: center;
+  justify-items: center;
+  gap: 2px;
+  padding: 26px 18px 6px;
+  border: 0;
+  background: transparent;
+}
+
+.app.immersive .call-profile-visual {
+  width: 320px;
+  height: 288px;
+}
+
+.app.immersive .call-profile-avatar {
+  top: 42px;
+  width: 210px;
+  height: 210px;
+  border-width: 10px;
+}
+
+.app.immersive .call-bubble {
+  top: 14px;
+  right: 2px;
+}
+
+.app.immersive .call-profile h1 {
+  font-size: 26px;
+}
+
+.app.immersive .call-skills {
+  display: none;
+}
+
+.app.immersive .subtitle-box {
+  max-width: 760px;
+  margin-top: 20px;
+}
+
+.app.immersive .subtitle {
+  padding: 12px 18px;
+  border-radius: 18px;
+  font-size: 22px;
+}
+
+.app.immersive .subtitle-user {
+  font-size: 17px;
+}
+
+.app.immersive .call-wake-hint {
+  font-size: 20px;
+  padding: 12px 22px;
+}
+
+.app.immersive .call-controls {
+  grid-column: 1;
+  grid-row: 2;
+  grid-template-columns: repeat(3, auto);
+  justify-content: center;
+  gap: 22px;
+  padding: 16px 18px 32px;
+  border: 0;
+  background: transparent;
+}
+
+.app.immersive .call-control-btn {
+  width: 64px;
+  height: 64px;
+  background: rgba(255, 255, 255, .92);
+  box-shadow: 0 12px 30px rgba(61, 82, 65, .16);
+}
+
+/* 挂断键必须保持红色 —— 白底白图标会看不见 */
+.app.immersive .call-control-btn.hangup {
+  background: #a85e4c;
+  color: #fff;
+}
+
+.app.immersive .call-control-btn.commit {
+  background: rgba(245, 158, 11, .22);
+  color: #b45309;
+  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, .32);
+}
+
+.app.immersive .call-control-btn svg {
+  width: 33px;
+  height: 33px;
+}
+
+.app:not(.immersive) .immersive-records-btn {
+  display: none !important;
+}
+
+.immersive-exit-btn {
+  position: fixed;
+  top: 14px;
+  right: 16px;
+  z-index: 80;
+  padding: 9px 16px;
+  border: 1px solid rgba(93, 128, 107, .34);
+  border-radius: 999px;
+  background: rgba(255, 253, 248, .94);
+  color: #466b55;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.immersive-exit-btn:hover {
+  background: #fffdf8;
+}
+
+@media (max-width: 850px) {
+  .app.immersive {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    width: 100%;
+    height: 100vh;
+    min-height: 100vh;
+    padding: 0;
+  }
+
+  .app.immersive .call-hero {
+    order: 0;
+    min-height: 0;
+  }
+
+  .app.immersive .call-page {
+    order: 0;
+    min-height: 0;
+  }
+
+  .app.immersive .call-profile-visual {
+    transform: scale(.84);
+  }
+}
+
 @media(max-width:850px){
  body{overflow:auto}
  .app{width:100%;height:auto;min-height:100vh;margin:0;padding:12px;display:flex;flex-direction:column;gap:12px}

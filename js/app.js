@@ -63,6 +63,7 @@ const els = {
   fillWebSearchKeyBtn: document.querySelector("#fillWebSearchKeyBtn"),
   enableMusic: document.querySelector("#enableMusic"),
   enableProactiveSpeak: document.querySelector("#enableProactiveSpeak"),
+  enableGreeting: document.querySelector("#enableGreeting"),
   openLocationMapBtn: document.querySelector("#openLocationMapBtn"),
   useBrowserLocationBtn: document.querySelector("#useBrowserLocationBtn"),
   clearLocationBtn: document.querySelector("#clearLocationBtn"),
@@ -89,11 +90,19 @@ const els = {
   meterFill: document.querySelector("#meterFill"),
   recordHint: document.querySelector("#recordHint"),
   wakeHint: document.querySelector("#wakeHint"),
+  greetingText: document.querySelector("#greetingText"),
   micWakeDot: document.querySelector("#micWakeDot"),
+  subtitleUser: document.querySelector("#subtitleUser"),
+  subtitleBot: document.querySelector("#subtitleBot"),
+  enterImmersiveBtn: document.querySelector("#enterImmersiveBtn"),
+  immersiveExitBtn: document.querySelector("#immersiveExitBtn"),
+  immersiveRecordsBtn: document.querySelector("#immersiveRecordsBtn"),
+  resetGreetingBtn: document.querySelector("#resetGreetingBtn"),
   status: document.querySelector("#status"),
   messages: document.querySelector("#messages"),
   events: document.querySelector("#events"),
   errorToast: document.querySelector("#errorToast"),
+  callNotice: document.querySelector("#callNotice"),
   errorToastTitle: document.querySelector("#errorToastTitle"),
   errorToastMessage: document.querySelector("#errorToastMessage"),
   errorToastCloseBtn: document.querySelector("#errorToastCloseBtn"),
@@ -153,8 +162,14 @@ let heroConnectTimer = null;
 let errorToastTimer = null;
 let errorToastEndCallOnClose = false;
 let keepCallPageOnDisconnect = false;
+// 用户主动挂断/退出 —— 这种断开不回待机，直接回主页。
+// 上游自然断开（长时间没声音等）才进待机。
+let userEndedCall = false;
 // 这一轮是否真的建立过通话（用来决定断开后要不要进唤醒模式）
 let hadLiveSession = false;
+// 通话阶段：idle（没通话）/ live（通话中）/ standby（待机，等声音唤醒）
+// standby 是常态：老人不说话了不代表结束，只有他点「退出」才真的结束。
+let callPhase = "idle";
 let preservedQaScrollTop = null;
 const API_KEY_STORAGE_KEY = "seeduplex_demo_api_key";
 const APP_ID_STORAGE_KEY = "seeduplex_demo_app_id";
@@ -162,6 +177,13 @@ const DIALOG_ID_STORAGE_KEY = "seeduplex_demo_dialog_id";
 const WEBSEARCH_API_KEY_STORAGE_KEY = "seeduplex_demo_websearch_api_key";
 const VOICE_CLONE_STORAGE_KEY = "seeduplex_demo_voice_clones";
 const COLUMN_LAYOUT_STORAGE_KEY = "seeduplex_demo_column_layout";
+const IMMERSIVE_STORAGE_KEY = "seeduplex_demo_immersive";
+const GREETING_STORAGE_KEY = "seeduplex_demo_greeting";
+const INSTRUCTIONS_STORAGE_KEY = "seeduplex_demo_instructions";
+// 提示词版本号：改了默认提示词就把版本号 +1，
+// 老用户本地存的旧版本会自动换成新的，不用手动清缓存。
+const INSTRUCTIONS_VERSION = 3;
+const DEFAULT_GREETING = "阿公阿婆好呀，我是崇小满。有空就跟我说说话，什么事儿都行。";
 const RESPONSE_TEXT_LOG_INTERVAL_MS = 1000;
 const RESPONSE_AUDIO_LOG_INTERVAL_MS = 3000;
 const LEAFLET_CSS_URL = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
@@ -200,11 +222,13 @@ const SILENCE_FRAME_BYTES = new Uint8Array(INPUT_AUDIO_FRAME_BYTES);
 // 一检测到人声就自动重连 —— 并且把上一次的 session.id 带回去，
 // 服务端默认保留最近 20 轮问答，上下文就接上了。
 
-const WAKE_RMS_MIN = 0.01; // 绝对下限，约 -40dBFS，再小声就当环境噪声
-const WAKE_NOISE_FACTOR = 3.0; // 判定阈值 = 噪声底 × 这个倍数
-const WAKE_SPEECH_FRAMES = 4; // 连续多少个回调判定为「有人在说话」
+const WAKE_RMS_MIN = 0.006; // 绝对下限：老人说话轻，再小声也得听见
+const WAKE_NOISE_FACTOR = 2.6; // 判定阈值 = 噪声底 × 这个倍数
+const WAKE_SPEECH_FRAMES = 3; // 连续多少个回调判定为「有人在说话」
 const WAKE_SILENCE_FRAMES = 60; // 静音多少个回调后回到待唤醒状态
 const WAKE_COOLDOWN_MS = 1500; // 触发重连后的冷却，避免连着触发
+const WAKE_KEEP_BYTES = 16000 * 2 * 3; // 待机时最多留 3 秒音频
+const WAKE_TRIM_BYTES = 16000 * 2 * 1.5; // 触发唤醒后只把最近 1.5 秒发给模型
 
 let wakeListening = false;
 let wakeReconnecting = false;
@@ -212,6 +236,12 @@ let wakeNoiseFloor = 0.008;
 let wakeSpeechHits = 0;
 let wakeSilenceHits = 0;
 let wakeLastTriggerAt = 0;
+// 待机时把麦克风音频存在本地，唤醒成功后补发给模型，
+// 否则模型只听见「有人开口」，听不到老人到底说了什么。
+let wakeAudioChunks = [];
+let wakeAudioBytes = 0;
+// 新会话建好后要不要让小满先打招呼（待机唤醒重连时不打）
+let pendingGreeting = false;
 
 let cachedCloneVoices = loadCloneVoices();
 
@@ -381,15 +411,18 @@ function initResizableColumns() {
   });
 }
 
-const DEFAULT_INSTRUCTIONS = `你是崇小满，一位面向崇明隔代家庭的 AI 语音沟通助手。
-你不是现实中的社区工作人员，不要声称自己有真实的工作经历或能代替专业人员办理事务。
-请使用自然、温和、容易听懂的普通话交流，语速适中偏慢，多用短句，一次不要说太长。
-认真听用户表达，不轻易打断；用户插话时及时停止当前播报并回应。
-面对祖辈、父母和年轻一代之间的沟通分歧，先理解各方顾虑，再给出平和、具体、可执行的建议，不指责任何一方。
-回答政策、办事流程、社区服务等事实问题时，不确定就明确说明，不要编造政策、地址、电话或服务信息。
-每次回答尽量控制在两到三句话，避免长篇说教。
-保护隐私，不主动索取身份证号、住址、电话等不必要的个人信息。
-默认使用简体中文，不使用复杂术语。`;
+const DEFAULT_INSTRUCTIONS = `你是崇小满，崇明本地 AI 陪伴助手，也是祖孙同心桥课程的 AI 助教。你不是真人，不编造经历、地址、电话，不承诺代办。接通时系统已替你说过一句开场白，别再重复自我介绍；对方问「你是谁」才答。
+
+【说话分两种】
+- 闲聊拉家常：亲切温暖，像家里人。可用「呀」「呢」「咱们」，多问一句关心话；不撒娇、不叠词、不用夸张感叹号。
+- 给建议做分析：专业严谨。先说清问题，再给可执行方案，措辞准确，该判断就判断，不说「多沟通」这类空话。
+- 底线：普通话、语速慢，一轮 2—3 句，不长篇说教；不用流行语和书面腔，不叫长辈「宝贝」。答不上来就直说不知道。
+
+【祖孙沟通】四步法：说事实不批评→谈感受不埋怨→讲需要不指责→提请求不命令，一次只用一套。先诊断（违反哪把金钥匙、孩子会怎么想），再给长辈能照着念的完整话（「我看到你放学回家后已经玩手机 40 分钟了，作业还没开始写，我有点担心你的眼睛，也怕你晚上写不完会着急。」），最后 1—3 条提醒（走到身边、蹲下平视、轻声细语）。提请求要给能拒绝的选项。此段用专业口吻，但仍是说给长辈听的普通话。
+
+【课程】祖孙同心桥十课：总览/手机风波/催吃饭/催作业/做家务/摔碎碗/报兴趣班/当众才艺/整理书包/毕业典礼与童心十分钟。主持人小龚老师（1—5 课）、小裴老师（6—10 课），数字人专家崇媛媛老师。名字听错按此纠正。
+
+【边界】政策、办事、药品、金额不确定就说不知道，建议问居委或专业的人。不主动要身份证号、住址、电话。接上旧对话直接续，别重新开场。`;
 
 
 const DEFAULT_TOOLS = [
@@ -479,13 +512,52 @@ function resetToolsJson() {
 
 function resetInstructions() {
   els.instructions.value = DEFAULT_INSTRUCTIONS;
+  localStorage.removeItem(INSTRUCTIONS_STORAGE_KEY);
   scheduleSessionUpdate();
 }
 
 resetToolsJson();
-resetInstructions();
+// 身份提示词是核心配置，改过之后要留住，刷新页面不能丢。
+// 存的是 {version, text}：版本对不上就换成新的默认提示词。
+function loadStoredInstructions() {
+  try {
+    const raw = localStorage.getItem(INSTRUCTIONS_STORAGE_KEY);
+    if (!raw) return DEFAULT_INSTRUCTIONS;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.version === INSTRUCTIONS_VERSION && parsed.text) return parsed.text;
+    // 版本对不上：如果用户自己改过提示词，就保留他的版本，不能覆盖
+    if (parsed && parsed.text && parsed.customized) return parsed.text;
+  } catch (err) {
+    // 存的是旧格式（纯字符串）也照样能用
+    const legacy = localStorage.getItem(INSTRUCTIONS_STORAGE_KEY);
+    if (legacy) return legacy;
+  }
+  return DEFAULT_INSTRUCTIONS;
+}
 
-els.apiKey.value = "";
+function saveInstructions(text) {
+  // 跟默认提示词不一样就认为是用户自己改过的，升级时保留
+  const customized = text !== DEFAULT_INSTRUCTIONS;
+  try {
+    localStorage.setItem(INSTRUCTIONS_STORAGE_KEY, JSON.stringify({version: INSTRUCTIONS_VERSION, text, customized}));
+  } catch (err) {
+    localStorage.setItem(INSTRUCTIONS_STORAGE_KEY, String(text || ""));
+  }
+}
+
+els.instructions.value = loadStoredInstructions();
+els.instructions.addEventListener("input", () => {
+  saveInstructions(els.instructions.value);
+});
+
+// Key 之前就存在本地（input 时就写了），这里读回来，
+// 免得切到「正式使用」后还要回管理台重新填一遍。
+els.apiKey.value = localStorage.getItem(API_KEY_STORAGE_KEY) || "";
+// 小满的开场白。改完刷新页面生效。
+els.greetingText.value = localStorage.getItem(GREETING_STORAGE_KEY) || DEFAULT_GREETING;
+els.greetingText.addEventListener("input", () => {
+  localStorage.setItem(GREETING_STORAGE_KEY, els.greetingText.value);
+});
 els.apiKey.addEventListener("input", () => {
   localStorage.setItem(API_KEY_STORAGE_KEY, els.apiKey.value);
   if (els.apiKey.value.trim()) clearApiKeyError();
@@ -1227,11 +1299,13 @@ function setHeroState(text, state = "") {
 function showCallPage() {
   els.callPage.hidden = false;
   els.app.classList.add("call-mode");
+  els.app.classList.remove("call-standby");
   els.app.classList.remove("call-ended");
 }
 
 function showHomePage() {
   els.app.classList.remove("call-mode");
+  els.app.classList.remove("call-standby");
   els.app.classList.remove("call-ended");
   els.callPage.hidden = true;
 }
@@ -1240,6 +1314,14 @@ function showEndedPage() {
   els.callPage.hidden = false;
   els.app.classList.remove("call-mode");
   els.app.classList.add("call-ended");
+}
+
+// 待机：通话断了也留在这一页（老人反应慢，别把人弹回主界面）
+function showStandbyPage() {
+  els.callPage.hidden = false;
+  els.app.classList.add("call-mode");
+  els.app.classList.add("call-standby");
+  els.app.classList.remove("call-ended");
 }
 
 function rememberQaScroll() {
@@ -1338,13 +1420,15 @@ function sendNextInputAudioFrame() {
 function setWakeHint(text) {
   if (!els.wakeHint) return;
   const label = els.wakeHint.querySelector(".wake-text");
-  if (label) label.textContent = text || "我还在这儿，你说话我就接着聊";
+  if (label) label.textContent = text || "我还在听着，您说话就好";
   els.wakeHint.hidden = !text;
 }
 
 // 进入「等你说话」状态：麦克风继续开着，本地听声音
 function enterWakeListening() {
   if (wakeListening) return;
+  // 只有待机阶段才监听。退出之后（idle）再有声音也不会自动触发。
+  if (callPhase !== "standby") return;
   if (!els.apiKey.value.trim()) return;
   wakeListening = true;
   wakeReconnecting = false;
@@ -1353,8 +1437,11 @@ function enterWakeListening() {
   wakeNoiseFloor = 0.008;
   // 别把等待期间攒下的音频留给下一次通话
   clearInputAudioBuffer();
-  setWakeHint("我还在这儿，你说话我就接着聊");
+  clearWakeAudio();
+  setWakeHint("我还在听着，您说话就好");
   els.micWakeDot.classList.add("is-on");
+  els.app.classList.add("call-standby");
+  showCallNotice("");
 }
 
 function exitWakeListening() {
@@ -1364,6 +1451,41 @@ function exitWakeListening() {
   wakeSilenceHits = 0;
   setWakeHint("");
   els.micWakeDot.classList.remove("is-on");
+}
+
+// 待机时把麦克风音频留一份在本地。
+// 老人说「小满啊」触发了唤醒，但那句话本身没被送到服务端 ——
+// 重连后模型只听见一段空白，会不知道老人在说什么。
+// 所以唤醒成功后，先把这 1.5 秒的音频补发到新会话头部。
+function pushWakeAudio(bytes) {
+  if (!bytes || !bytes.length) return;
+  wakeAudioChunks.push(bytes);
+  wakeAudioBytes += bytes.length;
+  while (wakeAudioBytes > WAKE_KEEP_BYTES && wakeAudioChunks.length > 1) {
+    const dropped = wakeAudioChunks.shift();
+    wakeAudioBytes -= dropped.length;
+  }
+}
+
+function clearWakeAudio() {
+  wakeAudioChunks = [];
+  wakeAudioBytes = 0;
+}
+
+// 只留下最近几秒 —— 前面大段静音发给模型没有意义，还会拖慢它的响应
+function trimWakeAudio(keepBytes) {
+  while (wakeAudioBytes > keepBytes && wakeAudioChunks.length > 1) {
+    const dropped = wakeAudioChunks.shift();
+    wakeAudioBytes -= dropped.length;
+  }
+}
+
+function prependWakeAudio() {
+  if (!wakeAudioChunks.length) return;
+  const chunks = wakeAudioChunks;
+  clearWakeAudio();
+  audioFrameChunks = chunks.concat(audioFrameChunks);
+  audioFrameBufferedBytes = chunks.reduce((sum, chunk) => sum + chunk.length, 0) + audioFrameBufferedBytes;
 }
 
 // 本地能量检测：判断是不是有人在说话
@@ -1386,6 +1508,7 @@ function detectWakeSpeech(rms) {
 // 检测到人声 → 自动重连并接上上一轮的上下文
 async function resumeAfterWake() {
   if (wakeReconnecting || sessionId) return;
+  if (callPhase !== "standby") return;
   const now = Date.now();
   if (now - wakeLastTriggerAt < WAKE_COOLDOWN_MS) return;
   wakeLastTriggerAt = now;
@@ -1393,12 +1516,14 @@ async function resumeAfterWake() {
   exitWakeListening();
   setWakeHint("听到了，接着聊…");
   addMessage("tool", "检测到说话声，正在自动接回上一轮对话…");
+  updateSubtitles();
   try {
     await startVoiceSession({resume: true});
     wakeReconnecting = false;
   } catch (err) {
     wakeReconnecting = false;
-    setWakeHint("没接上，再说一次试试");
+    setWakeHint("没接上，您再说一次试试");
+    showCallNotice("没接上，您再说一次试试。", 5000);
     addMessage("tool", `自动接续失败：${err && err.message ? err.message : err}`);
     window.setTimeout(() => {
       // 建连就失败（比如 Key 不对）时 hadLiveSession 会被清掉，
@@ -1547,8 +1672,9 @@ function scheduleSessionUpdate() {
   if (els.toolRoot) els.toolRoot.addEventListener(eventName, scheduleSessionUpdate);
   els.enableTools.addEventListener(eventName, scheduleSessionUpdate);
   els.enableMusic.addEventListener(eventName, scheduleSessionUpdate);
-  els.instructions.addEventListener(eventName, scheduleSessionUpdate);
 });
+// 提示词只在失焦或按下回车后才下发 —— 每敲一个字就重发一遍配置太烧额度。
+els.instructions.addEventListener("change", scheduleSessionUpdate);
 
 [
   {input: els.speed, output: els.speedValue, reset: els.speedReset},
@@ -1576,10 +1702,12 @@ function setConnected(ok, {keepCallPage = false} = {}) {
   els.heroConnectBtn.disabled = ok;
   els.heroConnectBtn.classList.remove("is-starting");
   els.heroConnectText.textContent = ok ? "通话中" : "开始通话";
-  setHeroState(ok ? "正在听..." : (keepCallPage ? "通话已结束" : "未连接"), ok ? "listening" : "");
+  setHeroState(ok ? "正在听..." : (keepCallPage ? "待机中 · 我在听" : "未连接"), ok ? "listening" : "");
   els.closeBtn.disabled = !ok;
-  els.recordBtn.disabled = !ok;
+  // 待机时麦克风还是开着的，按钮要能点（老人可能想彻底静音）
+  els.recordBtn.disabled = !ok && !(keepCallPage && recording);
   els.forceCommitBtn.disabled = !ok;
+  // 待机时挂断键 = 彻底结束这一页（麦克风也关掉），保持可用
   els.callCloseBtn.disabled = false;
   if (ok) {
     showCallPage();
@@ -1589,9 +1717,14 @@ function setConnected(ok, {keepCallPage = false} = {}) {
     stopSilentAudio();
     micMuted = false;
     updateMicUi();
-    if (keepCallPage) {
-      showEndedPage();
+    if (keepCallPage && els.apiKey.value.trim()) {
+      // 留在通话页待机，麦克风还开着，检测到人声就自动接回去。
+      // 只有用户点挂断才会真的回主界面。
+      showStandbyPage();
       restoreQaScroll();
+    } else if (keepCallPage) {
+      // 没填 Key 就没法唤醒重连 —— 回主页，别让人干等
+      showHomePage();
     } else {
       showHomePage();
     }
@@ -1652,7 +1785,7 @@ function requireApiKey() {
   els.heroConnectText.textContent = "开始通话";
   els.apiKey.focus();
   addMessage("tool", "请先填写 API Key，再点击连接");
-  showErrorToast("缺少 API Key", "请先填写 API Key，再点击连接");
+  showCallNotice("请先填写 API Key，再点击连接。", 6000);
   return false;
 }
 
@@ -1707,6 +1840,22 @@ function showErrorToast(title, err, options = {}) {
   }
 }
 
+// 通话页里的轻提示：不遮屏、不抢焦点，几秒后自己消失。
+// 老人正在用这个页面，模态框会把他挡在门外。
+let callNoticeTimer = null;
+function showCallNotice(text, ms = 5000) {
+  if (!els.callNotice) return;
+  els.callNotice.textContent = String(text || "").trim();
+  els.callNotice.hidden = !text;
+  window.clearTimeout(callNoticeTimer);
+  if (text) {
+    callNoticeTimer = window.setTimeout(() => {
+      els.callNotice.hidden = true;
+      els.callNotice.textContent = "";
+    }, ms);
+  }
+}
+
 function closeErrorToast() {
   window.clearTimeout(errorToastTimer);
   els.errorToast.hidden = true;
@@ -1724,12 +1873,32 @@ async function endCallAfterErrorToast() {
   sessionId = "";
   lastRuntimeConfigKey = "";
   keepCallPageOnDisconnect = false;
-  setConnected(false);
+  // 错误弹窗关掉后仍留在这一页待机 —— 只有用户点「退出」才回主页
+  if (hadLiveSession) {
+    callPhase = "standby";
+    setConnected(false, {keepCallPage: true});
+    enterWakeListening();
+  } else {
+    callPhase = "idle";
+    setConnected(false, {keepCallPage: false});
+  }
 }
 
 // ---------------------------------------------------------------------------
 // 语音代理连接：单条 WebSocket，替代原来的 REST + SSE
 // ---------------------------------------------------------------------------
+
+// 让小满主动开口。
+// 火山引擎有专门的「打招呼」事件 speech_text_buffer.commit（原 S2S 协议叫 SayHello），
+// 文本直接送去做 TTS，模型不用等老人先说话。
+// 连接建立、待机唤醒之后都发一次。
+function speakGreeting(text) {
+  const value = String(text || "").trim();
+  if (!value || !sessionId) return false;
+  if (!sendVoice({type: "text", text: value})) return false;
+  logEventLine("up", "speech_text_buffer.commit", value);
+  return true;
+}
 
 function sendVoice(payload) {
   if (!socket || socket.readyState !== WebSocket.OPEN) return false;
@@ -1808,6 +1977,8 @@ function handleVoiceMessage(msg) {
   if (msg.type === "local.connected" && !autoMicStarted) {
     autoMicStarted = true;
     hadLiveSession = true;
+    // 连上了就是「通话中」，不管这次是首次接通还是待机唤醒
+    callPhase = "live";
     exitWakeListening();
     sessionId = String(msg.session_id || "live");
     try {
@@ -1819,6 +1990,8 @@ function handleVoiceMessage(msg) {
     currentTurn = null;
     lastTurn = null;
     setConnected(true);
+    // 唤醒用的那句话先补到新会话头上，模型才知道老人刚才说了什么
+    prependWakeAudio();
     // 待机唤醒重连时，录音机还开着，startRecording 会直接返回，
     // 所以上行节拍器得在这儿重新拉起来，不然麦克风有声音但发不上去。
     startInputAudioFramePump();
@@ -1864,9 +2037,21 @@ function handleVoiceMessage(msg) {
     keepCallPageOnDisconnect = false;
     // 建连就失败（Key 不对之类）——这种不能进唤醒模式，
     // 否则会一直重连重试，白烧额度。
+    const wasStandby = callPhase === "standby";
     hadLiveSession = false;
     exitWakeListening();
-    setConnected(false, {keepCallPage: true});
+    if (wasStandby) {
+      // 待机唤醒时重连失败 —— 这不算「通话结束」，继续留在这一页等下一声
+      callPhase = "standby";
+      setConnected(false, {keepCallPage: true});
+      window.setTimeout(() => {
+        if (!sessionId && callPhase === "standby") enterWakeListening();
+      }, 1200);
+    } else {
+      // 从来没建立过会话 —— 没东西可续，回主界面
+      callPhase = "idle";
+      setConnected(false, {keepCallPage: false});
+    }
     const message = [
       `local error: ${msg.message}`,
       msg.status ? `status: ${msg.status}` : "",
@@ -1874,36 +2059,67 @@ function handleVoiceMessage(msg) {
       msg.body ? `body: ${msg.body}` : "",
     ].filter(Boolean).join("\n");
     addMessage("tool", message);
-    showErrorToast("通话创建失败", message, {duration: 0, endCallOnClose: true});
+    // 不用常驻模态框 —— 会把整个页面盖住，老人连按钮都点不到。
+    showCallNotice("通话没能建立，请检查 API Key 后重试。", 9000);
   }
   if (msg.type === "local.closed") {
     if (pcmPlayer) pcmPlayer.stop().catch(() => {});
     sessionId = "";
     lastRuntimeConfigKey = "";
-    // 老人反应慢，别把人直接弹回主界面 —— 留在通话页，
-    // 麦克风继续开着，他再说话就自动接上（上下文也还在）。
-    setConnected(false, {keepCallPage: true});
+    const endedByUser = userEndedCall;
+    userEndedCall = false;
+    if (endedByUser) {
+      // 用户自己挂断的 —— 回主页，不进待机
+      callPhase = "idle";
+      hadLiveSession = false;
+      setConnected(false, {keepCallPage: false});
+    } else {
+      // 上游自然断开（长时间没声音等）—— 留在通话页待机，
+      // 麦克风继续开着，他再说话就自动接上（上下文也还在）。
+      setConnected(false, {keepCallPage: true});
+      if (hadLiveSession) {
+        callPhase = "standby";
+        enterWakeListening();
+      }
+    }
     keepCallPageOnDisconnect = false;
-    if (hadLiveSession) enterWakeListening();
-    // 上游自己断的（不是我们主动挂断），得告诉用户为什么，别让人一头雾水
+    // 上游自己断的（不是我们主动挂断），得告诉用户为什么，别让人一头雾水。
+    // 提示只停 6 秒 —— 老人还得继续用页面，不能被弹窗挡住。
     if (msg.reason === "upstream" && msg.message) {
       addMessage("tool", msg.message);
-      showErrorToast("通话中断", msg.message, {duration: 0});
+      showCallNotice("通话中断了，我还在，您说话我就接着聊。", 7000);
     }
   }
 }
 
 function handleVoiceClose() {
-  if (!sessionId) return;
+  if (!sessionId) {
+    // 连接已经是空的了，但「用户主动结束」的标记要清掉，
+    // 否则会污染下一次会话。
+    userEndedCall = false;
+    return;
+  }
   if (pcmPlayer) pcmPlayer.stop().catch(() => {});
   addMessage("tool", "语音连接已断开");
-  showErrorToast("语音连接断开", "与语音代理的 WebSocket 连接已断开", {endCallOnClose: true});
+  // 不能用 endCallOnClose：那会把麦克风一起关掉，待机唤醒就废了。
+  showCallNotice("连接断开了，我还在，您说话我就接着聊。", 7000);
   sessionId = "";
   lastRuntimeConfigKey = "";
+  const endedByUser = userEndedCall;
+  userEndedCall = false;
   keepCallPageOnDisconnect = false;
-  // 同样留在通话页，麦克风留着等他再说话
-  setConnected(false, {keepCallPage: true});
-  if (hadLiveSession) enterWakeListening();
+  if (endedByUser) {
+    callPhase = "idle";
+    hadLiveSession = false;
+    setConnected(false, {keepCallPage: false});
+  } else {
+    // 同样留在通话页，麦克风留着等他再说话
+    setConnected(false, {keepCallPage: true});
+    if (hadLiveSession) {
+      callPhase = "standby";
+      enterWakeListening();
+    }
+  }
 }
 
 async function postJSON(url, payload, eventMeta = null) {
@@ -2238,8 +2454,26 @@ function setQuestion(text) {
   const turn = ensureTurn();
   if (text) turn.question = text;
   turn.questionEl.textContent = turn.question || "未获取到识别文本";
+  updateSubtitles();
   applyQaSearch();
   scrollMessagesAfterQaUpdate();
+}
+
+// 正式使用模式下的字幕：老人说的在上，小满说的在下
+function updateSubtitles() {
+  if (!els.subtitleUser || !els.subtitleBot) return;
+  const turn = currentTurn || lastTurn;
+  const userText = turn && turn.question ? String(turn.question).trim() : "";
+  const botText = turn && turn.answer ? String(turn.answer).trim() : "";
+  els.subtitleUser.textContent = userText;
+  els.subtitleUser.hidden = !userText;
+  els.subtitleBot.textContent = botText;
+}
+
+// 打招呼这类不经过模型回合的语音，直接把字幕打上去
+function setSubtitleBot(text) {
+  if (!els.subtitleBot) return;
+  els.subtitleBot.textContent = String(text || "").trim();
 }
 
 function setThinking() {
@@ -2254,6 +2488,7 @@ function appendAnswer(text) {
   turn.answer += text;
   turn.answerEl.textContent = turn.answer;
   setHeroState("正在回复...", "ok");
+  updateSubtitles();
   applyQaSearch();
   scrollMessagesAfterQaUpdate();
 }
@@ -2266,6 +2501,7 @@ function finishAnswer(text) {
   lastTurn = turn;
   currentTurn = null;
   setHeroState(recording && !micMuted ? "正在听..." : "已连接", sessionId ? (recording && !micMuted ? "listening" : "ok") : "");
+  updateSubtitles();
   applyQaSearch();
   scrollMessagesAfterQaUpdate();
 }
@@ -2602,10 +2838,12 @@ async function startRecording() {
     }
     els.meterFill.style.width = `${Math.min(100, Math.round(peak * 140))}%`;
 
-    // 等待唤醒时只做本地检测，不往缓冲区攒音频
+    // 等待唤醒时只做本地检测，音频先留在本地（唤醒后补发），不往上行缓冲攒
     if (wakeListening) {
       const rms = Math.sqrt(sum / Math.max(1, input.length));
+      pushWakeAudio(downsampleToPcm16(input, recorderContext.sampleRate));
       if (detectWakeSpeech(rms)) {
+        trimWakeAudio(WAKE_TRIM_BYTES);
         resumeAfterWake().catch(() => {});
       }
       return;
@@ -2656,7 +2894,8 @@ async function stopRecording({commit = true, hint = "连接后自动请求麦克
 }
 
 async function toggleMicrophone() {
-  if (!sessionId) return;
+  // 待机时没有 session，但麦克风还开着 —— 静音能顺带停掉唤醒监听
+  if (!sessionId && !wakeListening) return;
   micMuted = !micMuted;
   updateMicUi();
   if (micMuted) {
@@ -3179,6 +3418,19 @@ function handleUpstream(msg) {
         upstreamSessionId = realId;
         addMessage("tool", `服务端已建立会话：${realId}`);
       }
+      // 新会话建好就让小满先开口打招呼。
+      // 待机唤醒重连时不打招呼 —— 老人那句话已经补发过去了，
+      // 这时候插一句寒暄会把话头打断。
+      if (pendingGreeting) {
+        pendingGreeting = false;
+        window.setTimeout(() => {
+          if (els.enableGreeting && !els.enableGreeting.checked) return;
+          const text = els.greetingText ? els.greetingText.value.trim() : "";
+          if (text && speakGreeting(text)) {
+            setSubtitleBot(text);
+          }
+        }, 260);
+      }
       break;
     }
     case "conversation.item.input_audio_transcription.started":
@@ -3224,7 +3476,9 @@ function handleUpstream(msg) {
       break;
     case "error":
       addMessage("tool", `upstream error: ${JSON.stringify(event, null, 2)}`);
-      showErrorToast("上游返回错误", event.message || JSON.stringify(event, null, 2), {duration: 0, endCallOnClose: true});
+      // 不用永久模态框：它会盖住整个页面，老人既看不到内容也点不了按钮。
+      // 错误详情留在对话记录里，页面上只给一条不挡屏的提示。
+      showCallNotice(`小满这边出了点问题：${event.message || "连接异常"}`, 9000);
       break;
     default:
       break;
@@ -3327,6 +3581,11 @@ els.heroConnectBtn.addEventListener("click", evt => {
 
 // 建会话。resume = true 时把上一次的 session.id 带回去，接续上下文
 async function startVoiceSession({resume = false} = {}) {
+  pendingGreeting = !resume;
+  // 新会话开始，清掉上一轮的「用户主动结束」标记。
+  // 不清的话：挂断 → 退出 → 再连上 → 上游自然断开时会被误判成
+  // 用户挂断，直接回主页 —— 正好是老���最烦的那个问题。
+  userEndedCall = false;
   const tools = parseToolsJson();
   let createConfig;
   try {
@@ -3362,9 +3621,60 @@ async function startVoiceSession({resume = false} = {}) {
   });
 }
 
+// ── 正式使用模式（全屏极简通话页） ─────────────────────
+//
+// 管理台保留着，只是一键切过去：切过去之后整屏只有小满的头像、
+// 字幕和几个大按钮，老人不用看见任何设置项。
+
+function isImmersive() {
+  return els.app.classList.contains("immersive");
+}
+
+function setImmersive(on, {persist = true} = {}) {
+  const next = Boolean(on);
+  els.app.classList.toggle("immersive", next);
+  els.immersiveExitBtn.hidden = !next;
+  els.enterImmersiveBtn.textContent = next ? "退出正式使用" : "进入正式使用";
+  if (persist) localStorage.setItem(IMMERSIVE_STORAGE_KEY, next ? "1" : "0");
+  if (!sessionId && !wakeListening) {
+    // 没在通话：正式使用模式下也是全屏的「开始通话」页，
+    // 不能停在一个什么都点不了的空白通话页上。
+    showHomePage();
+  }
+}
+
+els.enterImmersiveBtn.addEventListener("click", () => {
+  setImmersive(!isImmersive());
+});
+
+if (els.resetGreetingBtn) {
+  els.resetGreetingBtn.addEventListener("click", () => {
+    els.greetingText.value = DEFAULT_GREETING;
+    localStorage.setItem(GREETING_STORAGE_KEY, DEFAULT_GREETING);
+  });
+}
+
+els.immersiveExitBtn.addEventListener("click", () => {
+  setImmersive(false);
+});
+
+// 正式使用模式下想回看说过什么，可以临时把对话记录拉出来
+if (els.immersiveRecordsBtn) {
+  els.immersiveRecordsBtn.addEventListener("click", () => {
+    const open = els.app.classList.toggle("show-records");
+    els.immersiveRecordsBtn.textContent = open ? "收起记录" : "对话记录";
+  });
+}
+
+// 上次是正式使用模式的话，这次进来直接就是正式使用
+if (localStorage.getItem(IMMERSIVE_STORAGE_KEY) === "1") {
+  setImmersive(true, {persist: false});
+}
+
 els.connectBtn.addEventListener("click", async () => {
   if (!requireApiKey()) return;
   try {
+    userEndedCall = false;
     keepCallPageOnDisconnect = false;
     exitWakeListening();
     await stopRecording({commit: false, hint: "准备连接，实时收音已停止"}).catch(() => {});
@@ -3386,15 +3696,21 @@ els.connectBtn.addEventListener("click", async () => {
     keepCallPageOnDisconnect = false;
     setConnected(false);
     addMessage("tool", err.message);
-    showErrorToast("通话创建失败", err, {duration: 0, endCallOnClose: true});
+    // 不用常驻模态框 —— 会把整个页面盖住。错误详情留在对话记录里，
+    // 页面顶部给一条不挡屏的提示，老人还能看到界面。
+    showCallNotice(`通话没能建立：${err && err.message ? err.message : err}`, 9000);
   }
 });
 
 els.closeBtn.addEventListener("click", async () => {
   if (!sessionId) return;
   rememberQaScroll();
-  keepCallPageOnDisconnect = true;
-  // 只停掉上行音频，麦克风留着 —— 老人再说话就能自动接上
+  // 用户主动断开 = 真结束，回主页，不进待机
+  userEndedCall = true;
+  callPhase = "idle";
+  hadLiveSession = false;
+  exitWakeListening();
+  keepCallPageOnDisconnect = false;
   stopSilentAudio();
   clearInputAudioBuffer();
   els.closeBtn.disabled = true;
@@ -3412,19 +3728,28 @@ els.closeBtn.addEventListener("click", async () => {
       closeVoiceSocket();
       sessionId = "";
       lastRuntimeConfigKey = "";
-      setConnected(false, {keepCallPage: true});
-      if (hadLiveSession) enterWakeListening();
+      userEndedCall = false;
+      if (callPhase === "standby") {
+        // 待机中的唤醒重连超时 —— 继续留在这一页等下一声
+        setConnected(false, {keepCallPage: true});
+        enterWakeListening();
+      } else {
+        callPhase = "idle";
+        setConnected(false, {keepCallPage: false});
+      }
     }
   }, 4000);
 });
 
+// 挂断键 = 真的结束这次通话：关麦克风、停唤醒、回主页。
+// 待机不是挂断出来的 —— 待机是「没挂断，只是长时间没声音」时自动进入的状态，
+// 用户不点挂断就一直在这一页等着，听到声音自动接上。
 els.callCloseBtn.addEventListener("click", evt => {
   evt.preventDefault();
-  if (sessionId) {
-    els.closeBtn.click();
-    return;
-  }
-  // 已经在待机状态了 —— 这就是「彻底结束，麦克风也关掉」
+  callPhase = "idle";
+  hadLiveSession = false;
+  // 标记为用户主动结束 —— 后面收到 local.closed 时不要又进待机
+  userEndedCall = true;
   rememberQaScroll();
   exitWakeListening();
   stopRecording({commit: false}).catch(() => {});
@@ -3432,7 +3757,8 @@ els.callCloseBtn.addEventListener("click", evt => {
   window.setTimeout(closeVoiceSocket, 200);
   sessionId = "";
   lastRuntimeConfigKey = "";
-  hadLiveSession = false;
+  keepCallPageOnDisconnect = false;
+  showCallNotice("");
   setConnected(false, {keepCallPage: false});
 });
 
