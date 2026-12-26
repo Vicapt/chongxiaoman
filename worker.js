@@ -29,6 +29,11 @@ const UPSTREAM_URL = "https://openspeech.bytedance.com/api/v3/duplex/realtime/di
 const VOICE_CLONE_TRAIN_URL = "https://openspeech.bytedance.com/api/v3/tts/voice_clone";
 const VOICE_CLONE_STATUS_URL = "https://openspeech.bytedance.com/api/v3/tts/get_voice";
 const MODEL = "1.2.6.1";
+// 旧版控制台鉴权的固定值（官方《旧版控制台鉴权参考示例》）
+const LEGACY_APP_KEY = "PlgvMymc7f3tQnJ6";
+const LEGACY_RESOURCE_ID = "volc.speech.dialog";
+// 声音复刻训练/查询在旧版控制台下的 Resource ID
+const LEGACY_CLONE_RESOURCE_ID = "volc.megatts.voiceclone";
 const DEFAULT_VOICE = "zh_female_vv_jupiter_bigtts";
 const CLONE_STATUS_NAMES = {
   0: "NotFound",
@@ -63,6 +68,86 @@ export default {
     return json({ok: false, error: "Not found"}, 404, env);
   },
 };
+
+// ── 上游鉴权 ───────────────────────────────────────────────
+//
+// 火山引擎有两套并存的鉴权，不能混用：
+//   新版：X-Api-Key                      —— 控制台 > API Key 管理
+//   旧版：X-Api-App-Id + X-Api-Access-Key —— 控制台 > 应用 > 鉴权信息（Access Token）
+//
+// 拿不准是哪种，就两套都试一遍，把结果如实报给用户。
+
+async function openUpstream(apiKey, appId, sessionId) {
+  const attempts = [
+    {
+      label: "新版 X-Api-Key",
+      headers: {
+        Upgrade: "websocket",
+        "X-Api-Key": apiKey,
+        "X-Api-Connect-Id": sessionId,
+      },
+    },
+  ];
+  if (appId) {
+    attempts.push({
+      label: "旧版 X-Api-App-Id + X-Api-Access-Key",
+      headers: {
+        Upgrade: "websocket",
+        "X-Api-App-Id": appId,
+        "X-Api-Access-Key": apiKey,
+        "X-Api-App-Key": LEGACY_APP_KEY,
+        "X-Api-Resource-Id": LEGACY_RESOURCE_ID,
+        "X-Api-Request-Id": crypto.randomUUID(),
+      },
+    });
+  }
+
+  const failures = [];
+  for (const attempt of attempts) {
+    let resp;
+    try {
+      resp = await fetch(UPSTREAM_URL, {
+        headers: attempt.headers,
+        signal: AbortSignal.timeout(20000),
+      });
+    } catch (err) {
+      failures.push({
+        label: attempt.label,
+        detail: `${err && err.name ? `${err.name}: ` : ""}${err && err.message ? err.message : String(err)}`,
+      });
+      continue;
+    }
+    if (resp.webSocket) {
+      return {ok: true, ws: resp.webSocket, label: attempt.label};
+    }
+    let body = "";
+    try {
+      body = (await resp.text()).slice(0, 500);
+    } catch {
+      body = "";
+    }
+    failures.push({label: attempt.label, status: resp.status, body});
+  }
+  return {ok: false, failures};
+}
+
+function upstreamFailureMessage(failures, appId) {
+  const lines = failures.map(item => {
+    const head = item.status ? `HTTP ${item.status}` : item.detail || "失败";
+    return `· ${item.label}：${head}${item.body ? ` ${item.body}` : ""}`;
+  });
+  let hint = "";
+  const joined = failures.map(f => `${f.body || ""} ${f.detail || ""}`).join(" ");
+  if (/Invalid X-Api-Key/i.test(joined) && !appId) {
+    hint =
+      "\n这个 Key 可能是旧版的 Access Token（不是新版 API Key）。\n" +
+      "请在「App ID（旧版鉴权）」里填上同一个应用的 App ID，" +
+      "位置：火山引擎控制台 → 语音技术 → 应用 → 详情 → 鉴权信息。";
+  } else if (/grant not found/i.test(joined)) {
+    hint = "\nApp ID 和这个 Key 不是同一个应用的，请核对「鉴权信息」那一页上的两个值。";
+  }
+  return `上游连接失败：\n${lines.join("\n")}${hint}`;
+}
 
 // ── 语音主链路 ─────────────────────────────────────────────
 
@@ -183,37 +268,17 @@ async function handleVoice(request, env) {
       return;
     }
     const sessionId = eventId();
-    try {
-      // 注意：不要把 key 的任何部分写进日志，Worker 端只记不含密钥的信息
-      console.log("[voice] connecting upstream");
-      const resp = await fetch(UPSTREAM_URL, {
-        headers: {
-          Upgrade: "websocket",
-          "X-Api-Key": apiKey,
-          "X-Api-Connect-Id": sessionId,
-        },
-        // 上游连不上时不能无限挂着，否则浏览器那边只会一直显示「连接中」
-        signal: AbortSignal.timeout(20000),
-      });
-      console.log(`[voice] upstream handshake status=${resp.status} has_ws=${Boolean(resp.webSocket)}`);
-      if (!resp.webSocket) {
-        let detail = "";
-        try {
-          detail = (await resp.text()).slice(0, 400);
-        } catch (err) {
-          detail = `(读取响应体失败: ${err.message})`;
-        }
-        fail(`上游连接失败：HTTP ${resp.status}${detail ? ` ${detail}` : ""}`);
-        return;
-      }
-      upstream = resp.webSocket;
-      upstream.accept();
-      console.log(`[voice] upstream accepted, session=${sessionId}`);
-    } catch (err) {
-      console.log(`[voice] upstream handshake failed: ${err && err.name}: ${err && err.message}`);
-      fail(`上游连接失败：${err && err.name ? `${err.name}: ` : ""}${err && err.message ? err.message : String(err)}`);
+    const appId = String(msg.app_id || "").trim();
+    console.log("[voice] connecting upstream");
+    const result = await openUpstream(apiKey, appId, sessionId);
+    if (!result.ok) {
+      console.log(`[voice] upstream handshake failed (${result.failures.length} attempts)`);
+      fail(upstreamFailureMessage(result.failures, appId));
       return;
     }
+    upstream = result.ws;
+    upstream.accept();
+    console.log(`[voice] upstream accepted via ${result.label}, session=${sessionId}`);
 
     upstream.addEventListener("message", upstreamEvent => {
       const raw =
@@ -325,63 +390,19 @@ async function handleCheckKey(request, env) {
   const data = await readJson(request);
   const apiKey = String(data.api_key || "").trim();
   if (!apiKey) return json({ok: false, error: "请先填写 API Key"}, 400, env);
+  const appId = String(data.app_id || "").trim();
 
-  let resp;
-  try {
-    resp = await fetch(UPSTREAM_URL, {
-      headers: {
-        Upgrade: "websocket",
-        "X-Api-Key": apiKey,
-        "X-Api-Connect-Id": eventId(),
-      },
-      signal: AbortSignal.timeout(20000),
-    });
-  } catch (err) {
-    return json(
-      {ok: false, error: `连不上火山引擎：${err && err.name ? `${err.name}: ` : ""}${err && err.message ? err.message : String(err)}`},
-      502,
-      env,
-    );
-  }
-
-  if (resp.webSocket) {
+  const result = await openUpstream(apiKey, appId, eventId());
+  if (result.ok) {
     try {
-      resp.webSocket.close();
+      result.ws.close();
     } catch {
       /* ignore */
     }
-    return json(
-      {ok: true, message: "Key 有效，火山引擎已接受握手。"},
-      200,
-      env,
-    );
+    return json({ok: true, message: `Key 有效，火山引擎已接受握手（用的是${result.label}）。`}, 200, env);
   }
 
-  let detail = "";
-  try {
-    detail = (await resp.text()).slice(0, 500);
-  } catch {
-    detail = "";
-  }
-  let parsed = null;
-  try {
-    parsed = JSON.parse(detail);
-  } catch {
-    /* 不是 JSON就算了 */
-  }
-  const upstreamError = parsed && parsed.error ? parsed.error : null;
-  const message = upstreamError
-    ? `${upstreamError.message || "未知错误"}${upstreamError.code ? `（code ${upstreamError.code}）` : ""}`
-    : detail || `HTTP ${resp.status}`;
-
-  let hint = "";
-  if (resp.status === 401 || (upstreamError && upstreamError.code === 45000010)) {
-    hint =
-      "这个 Key 火山引擎不认。Seeduplex 要的是【语音技术】控制台发的 Key，" +
-      "不是方舟（ark- 开头）那个，也不是联网搜索控制台那个。";
-  }
-
-  return json({ok: false, status: resp.status, error: message, hint}, 200, env);
+  return json({ok: false, error: upstreamFailureMessage(result.failures, appId)}, 200, env);
 }
 
 // ── 声音复刻（HTTP） ───────────────────────────────────────
@@ -418,7 +439,8 @@ async function handleCloneTrain(request, env) {
   extraParams.voice_clone_denoise_model_id = String(data.voice_clone_denoise_model_id || "").trim();
   payload.extra_params = extraParams;
 
-  const result = await volcenginePost(VOICE_CLONE_TRAIN_URL, apiKey, payload);
+  const appId = String(data.app_id || "").trim();
+  const result = await volcenginePost(VOICE_CLONE_TRAIN_URL, apiKey, payload, appId, LEGACY_CLONE_RESOURCE_ID);
   if (!result.ok) return json({ok: false, error: result.error}, 502, env);
 
   const body = result.body;
@@ -454,7 +476,8 @@ async function handleCloneStatus(request, env) {
   if (!voiceId) return json({ok: false, error: "请填写音色槽位 ID"}, 400, env);
   if (/\s/.test(voiceId)) return json({ok: false, error: "音色 ID 不能包含空白字符"}, 400, env);
 
-  const result = await volcenginePost(VOICE_CLONE_STATUS_URL, apiKey, {speaker_id: voiceId});
+  const appId = String(data.app_id || "").trim();
+  const result = await volcenginePost(VOICE_CLONE_STATUS_URL, apiKey, {speaker_id: voiceId}, appId, LEGACY_CLONE_RESOURCE_ID);
   if (!result.ok) return json({ok: false, error: result.error}, 502, env);
 
   const body = result.body;
@@ -481,22 +504,58 @@ async function handleCloneStatus(request, env) {
   );
 }
 
-async function volcenginePost(url, apiKey, payload) {
+async function volcenginePost(url, apiKey, payload, appId, resourceId) {
   const requestId = eventId();
-  let resp;
-  try {
-    resp = await fetch(url, {
-      method: "POST",
+  const attempts = [
+    {
+      label: "新版 X-Api-Key",
       headers: {
         "Content-Type": "application/json",
         "X-Api-Key": apiKey,
         "X-Api-Request-Id": requestId,
       },
-      body: JSON.stringify(payload),
-    });
-  } catch (err) {
-    return {ok: false, error: `请求火山引擎失败：${err.message}`};
+    },
+  ];
+  if (appId) {
+    const legacy = {
+      "Content-Type": "application/json",
+      "X-Api-App-Id": appId,
+      "X-Api-Access-Key": apiKey,
+      "X-Api-Request-Id": requestId,
+    };
+    if (resourceId) legacy["X-Api-Resource-Id"] = resourceId;
+    attempts.push({label: "旧版 X-Api-App-Id + X-Api-Access-Key", headers: legacy});
   }
+
+  let resp = null;
+  let usedLabel = attempts[0].label;
+  const failures = [];
+  for (const attempt of attempts) {
+    try {
+      resp = await fetch(url, {
+        method: "POST",
+        headers: attempt.headers,
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      failures.push({label: attempt.label, detail: err.message});
+      resp = null;
+      continue;
+    }
+    usedLabel = attempt.label;
+    if (resp.ok) break;
+    const rawFail = await resp.text();
+    failures.push({label: attempt.label, status: resp.status, body: rawFail});
+    resp = null;
+  }
+
+  if (!resp) {
+    const detail = failures
+      .map(f => `· ${f.label}：${f.status ? `HTTP ${f.status}` : f.detail}${f.body ? ` ${f.body}` : ""}`)
+      .join("\n");
+    return {ok: false, error: `请求火山引擎失败：\n${detail}`};
+  }
+
   const raw = await resp.text();
   let body = null;
   try {
@@ -511,7 +570,7 @@ async function volcenginePost(url, apiKey, payload) {
       error: `火山引擎返回 HTTP ${resp.status}${message ? `：${message}` : ""}`,
     };
   }
-  return {ok: true, body, logid: resp.headers.get("X-Tt-Logid") || "", request_id: requestId};
+  return {ok: true, body, logid: resp.headers.get("X-Tt-Logid") || "", request_id: requestId, auth: usedLabel};
 }
 
 // ── 小工具 ─────────────────────────────────────────────────

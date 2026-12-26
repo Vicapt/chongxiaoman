@@ -19,6 +19,7 @@ const els = {
   callCloseBtn: document.querySelector("#callCloseBtn"),
   apiKey: document.querySelector("#apiKey"),
   apiKeyError: document.querySelector("#apiKeyError"),
+  appId: document.querySelector("#appId"),
   toggleApiKeyBtn: document.querySelector("#toggleApiKeyBtn"),
   testApiKeyBtn: document.querySelector("#testApiKeyBtn"),
   apiKeyTestResult: document.querySelector("#apiKeyTestResult"),
@@ -148,6 +149,7 @@ let errorToastEndCallOnClose = false;
 let keepCallPageOnDisconnect = false;
 let preservedQaScrollTop = null;
 const API_KEY_STORAGE_KEY = "seeduplex_demo_api_key";
+const APP_ID_STORAGE_KEY = "seeduplex_demo_app_id";
 const DIALOG_ID_STORAGE_KEY = "seeduplex_demo_dialog_id";
 const WEBSEARCH_API_KEY_STORAGE_KEY = "seeduplex_demo_websearch_api_key";
 const VOICE_CLONE_STORAGE_KEY = "seeduplex_demo_voice_clones";
@@ -458,6 +460,11 @@ els.apiKey.value = "";
 els.apiKey.addEventListener("input", () => {
   localStorage.setItem(API_KEY_STORAGE_KEY, els.apiKey.value);
   if (els.apiKey.value.trim()) clearApiKeyError();
+});
+// App ID 只有老式 Access Token 才用得上，但它不是密钥，可以直接记住
+els.appId.value = localStorage.getItem(APP_ID_STORAGE_KEY) || "";
+els.appId.addEventListener("input", () => {
+  localStorage.setItem(APP_ID_STORAGE_KEY, els.appId.value.trim());
 });
 els.dialogId.value = localStorage.getItem(DIALOG_ID_STORAGE_KEY) || "";
 els.dialogId.addEventListener("input", () => {
@@ -2290,6 +2297,7 @@ async function trainCloneVoice() {
     const audioPayload = await currentCloneAudioPayload();
     const data = await postJSON("/api/voice_clone/train", {
       api_key: els.apiKey.value.trim(),
+      app_id: els.appId.value.trim(),
       voice_id: form.id,
       language: 0,
       text: els.clonePromptText.value.trim(),
@@ -2337,6 +2345,7 @@ async function queryCloneVoiceStatus(target = null) {
   try {
     const data = await postJSON("/api/voice_clone/status", {
       api_key: els.apiKey.value.trim(),
+      app_id: els.appId.value.trim(),
       voice_id: form.id,
     }, {name: "voice_clone.status", detail: `voice=${form.id}`});
     const cached = upsertCloneVoice(cloneVoiceFromApi(data.voice, form, "status"), {select: false});
@@ -3179,6 +3188,7 @@ els.connectBtn.addEventListener("click", async () => {
     addMessage("tool", `dialog_id: ${createConfig.dialog_id || "(自动生成)"}\ntool_root: ${currentToolRoot() || "(未设置)"}\napi_key: ${maskKey(els.apiKey.value)}`);
     await connectVoice({
       api_key: els.apiKey.value.trim(),
+      app_id: els.appId.value.trim(),
       ...createConfig,
       tool_root: currentToolRoot(),
       instructions: els.instructions.value,
@@ -3305,7 +3315,7 @@ els.testApiKeyBtn.addEventListener("click", async () => {
     const resp = await fetch(apiPath("/api/check_key"), {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({api_key: apiKey}),
+      body: JSON.stringify({api_key: apiKey, app_id: els.appId.value.trim()}),
     });
     const data = await resp.json();
     if (data.ok) {
@@ -3314,7 +3324,7 @@ els.testApiKeyBtn.addEventListener("click", async () => {
       addMessage("tool", `Key 测试通过：${data.message || "有效"}`);
     } else {
       const text = [data.error, data.hint].filter(Boolean).join("\n");
-      els.apiKeyTestResult.textContent = data.error || "Key 无效";
+      els.apiKeyTestResult.textContent = text || "Key 无效";
       els.apiKeyTestResult.className = "tools-json-status error";
       addMessage("tool", `Key 测试失败：${text}`);
       showErrorToast("Key 测试失败", text);

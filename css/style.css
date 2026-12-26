@@ -1117,6 +1117,13 @@ textarea.invalid {
   font-weight: 700;
 }
 
+.field-note {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
 .tools-json-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1132,6 +1139,7 @@ textarea.invalid {
   min-height: 18px;
   color: var(--muted);
   font-size: 12px;
+  white-space: pre-line;
 }
 
 .tools-json-status.ready {
