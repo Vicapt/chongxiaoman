@@ -1598,6 +1598,9 @@ function closeVoiceSocket() {
 }
 
 async function connectVoice(startPayload) {
+  if (!WORKER_BASE && /\.github\.io$/i.test(window.location.hostname)) {
+    throw new Error("js/config.js 里的 window.CHONG_WORKER_BASE 还没填 Cloudflare Worker 地址，语音连不上。\n请改成 https://你的-worker.workers.dev 后重新发布网页。");
+  }
   const url = voiceWsUrl();
   const ws = new WebSocket(url);
   ws.binaryType = "arraybuffer";
