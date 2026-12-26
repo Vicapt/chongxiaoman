@@ -22,7 +22,10 @@
 //   {type:"local.error", message}
 //   {type:"local.closed"}
 
-const UPSTREAM_URL = "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue";
+// 注意：必须是 https://，不能用 wss://。
+// Workers 的 fetch() 不认识 wss 协议，会直接抛 "Fetch API cannot load: wss://..."。
+// 升级成 WebSocket 靠的是请求头里的 Upgrade: websocket，返回值在 resp.webSocket。
+const UPSTREAM_URL = "https://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue";
 const VOICE_CLONE_TRAIN_URL = "https://openspeech.bytedance.com/api/v3/tts/voice_clone";
 const VOICE_CLONE_STATUS_URL = "https://openspeech.bytedance.com/api/v3/tts/get_voice";
 const MODEL = "1.2.6.1";
@@ -138,6 +141,7 @@ async function handleVoice(request, env) {
       return;
     }
     if (!msg || typeof msg !== "object") return;
+    console.log(`[voice] recv ${msg.type}`);
 
     switch (msg.type) {
       case "start":
@@ -177,21 +181,33 @@ async function handleVoice(request, env) {
     }
     const sessionId = eventId();
     try {
+      console.log(`[voice] connecting upstream, key_len=${apiKey.length}`);
       const resp = await fetch(UPSTREAM_URL, {
         headers: {
           Upgrade: "websocket",
           "X-Api-Key": apiKey,
           "X-Api-Connect-Id": sessionId,
         },
+        // 上游连不上时不能无限挂着，否则浏览器那边只会一直显示「连接中」
+        signal: AbortSignal.timeout(20000),
       });
+      console.log(`[voice] upstream handshake status=${resp.status} has_ws=${Boolean(resp.webSocket)}`);
       if (!resp.webSocket) {
-        fail(`上游连接失败：HTTP ${resp.status}`);
+        let detail = "";
+        try {
+          detail = (await resp.text()).slice(0, 400);
+        } catch (err) {
+          detail = `(读取响应体失败: ${err.message})`;
+        }
+        fail(`上游连接失败：HTTP ${resp.status}${detail ? ` ${detail}` : ""}`);
         return;
       }
       upstream = resp.webSocket;
       upstream.accept();
+      console.log(`[voice] upstream accepted, session=${sessionId}`);
     } catch (err) {
-      fail(`上游连接失败：${err.message}`);
+      console.log(`[voice] upstream handshake failed: ${err && err.name}: ${err && err.message}`);
+      fail(`上游连接失败：${err && err.name ? `${err.name}: ` : ""}${err && err.message ? err.message : String(err)}`);
       return;
     }
 
@@ -206,13 +222,16 @@ async function handleVoice(request, env) {
       } catch {
         parsed = {type: "local.unparsed", raw};
       }
+      console.log(`[voice] upstream event ${parsed && parsed.type ? parsed.type : "?"}`);
       toBrowser({type: "upstream.event", event: parsed});
     });
     upstream.addEventListener("close", () => {
+      console.log("[voice] upstream closed");
       toBrowser({type: "local.closed"});
       closeAll();
     });
     upstream.addEventListener("error", () => {
+      console.log("[voice] upstream error");
       toBrowser({type: "local.error", message: "上游语音连接异常"});
     });
 
