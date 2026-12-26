@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>崇小满 · 实时语音</title>
-  <link rel="stylesheet" href="css/style.css?v=20261226-legacy-auth">
+  <link rel="stylesheet" href="css/style.css?v=20261226-secret-key">
 </head>
 <body>
   <main class="app">
@@ -151,9 +151,9 @@
       </div>
 
       <label>
-        <span>API Key</span>
+        <span>API Key<span class="field-note">（填 API Key Secret，不是 API Key ID）</span></span>
         <span class="secret-input">
-          <input id="apiKey" type="password" autocomplete="off" placeholder="请输入火山引擎 API Key">
+          <input id="apiKey" type="password" autocomplete="off" placeholder="火山引擎控制台 API Key 管理 → 长的那串 Secret">
           <button id="toggleApiKeyBtn" type="button" aria-label="显示 API Key" title="显示 API Key">
             <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24">
               <path d="M2.06 12.35a1 1 0 0 1 0-.7C3.7 7.18 7.9 4 12 4s8.3 3.18 9.94 7.65a1 1 0 0 1 0 .7C20.3 16.82 16.1 20 12 20s-8.3-3.18-9.94-7.65Z"/>
@@ -172,10 +172,11 @@
       </label>
 
       <label>
-        <span>App ID<span class="field-note">（只有老式 Access Token 才需要）</span></span>
-        <input id="appId" type="text" autocomplete="off" placeholder="控制台 → 语音技术 → 应用 → 鉴权信息 → App ID">
-        <span class="field-note">火山引擎的 Key 有两代：新的叫「API Key」，老的叫「Access Token」。<br>
-          Access Token 必须配同一个应用的 App ID 一起用 —— 两者在控制台同一页上。</span>
+        <span>App ID<span class="field-note">（一般不用填）</span></span>
+        <input id="appId" type="text" autocomplete="off" placeholder="只有老式 Access Token 才需要，新版 API Key 留空即可">
+        <span class="field-note">只有当你的 Key 是老式的 Access Token（不是 API Key）时才需要填 ——<br>
+          位置：火山引擎控制台 → 语音技术 → 应用 → 详情 → 鉴权信息，跟 Access Token 在同一页。<br>
+          用新版 API Key 的话，这里留空就行。</span>
       </label>
 
       <label>
@@ -419,6 +420,6 @@
     </div>
   </div>
   <script src="js/config.js"></script>
-  <script src="js/app.js?v=20261226-legacy-auth"></script>
+  <script src="js/app.js?v=20261226-secret-key"></script>
 </body>
 </html>

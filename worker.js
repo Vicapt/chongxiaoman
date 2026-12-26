@@ -87,6 +87,16 @@ async function openUpstream(apiKey, appId, sessionId) {
         "X-Api-Connect-Id": sessionId,
       },
     },
+    {
+      // 官方 Rust SDK 是这么发的：带上 dialog 的 Resource-Id
+      label: "新版 X-Api-Key + X-Api-Resource-Id",
+      headers: {
+        Upgrade: "websocket",
+        "X-Api-Key": apiKey,
+        "X-Api-Resource-Id": LEGACY_RESOURCE_ID,
+        "X-Api-Connect-Id": sessionId,
+      },
+    },
   ];
   if (appId) {
     attempts.push({
@@ -131,20 +141,24 @@ async function openUpstream(apiKey, appId, sessionId) {
   return {ok: false, failures};
 }
 
-function upstreamFailureMessage(failures, appId) {
+function upstreamFailureMessage(failures) {
   const lines = failures.map(item => {
     const head = item.status ? `HTTP ${item.status}` : item.detail || "失败";
     return `· ${item.label}：${head}${item.body ? ` ${item.body}` : ""}`;
   });
   let hint = "";
   const joined = failures.map(f => `${f.body || ""} ${f.detail || ""}`).join(" ");
-  if (/Invalid X-Api-Key/i.test(joined) && !appId) {
+  if (/Invalid X-Api-Key/i.test(joined)) {
     hint =
-      "\n这个 Key 可能是旧版的 Access Token（不是新版 API Key）。\n" +
-      "请在「App ID（旧版鉴权）」里填上同一个应用的 App ID，" +
-      "位置：火山引擎控制台 → 语音技术 → 应用 → 详情 → 鉴权信息。";
+      "\n火山引擎没认出这个值。最常见的原因是填了 API Key ID 而不是 API Key Secret ——\n" +
+      "ID 只是标识符，能公开；Secret 才是密钥本体，控制台里长的那一串。\n" +
+      "（Secret 只在创建时明文显示一次，忘了就只能轮转/重建一把新的。）\n" +
+      "另外确认这把 Key 的权限限制里勾了「豆包语音」，方舟的 ark- 开头 Key 不能用在这里。";
   } else if (/grant not found/i.test(joined)) {
-    hint = "\nApp ID 和这个 Key 不是同一个应用的，请核对「鉴权信息」那一页上的两个值。";
+    hint =
+      "\n火山引擎认出了这个 Key，但找不到对应的授权。\n" +
+      "如果是老版 Access Token，请在「App ID」里填同一个应用的 App ID；\n" +
+      "如果用的是新版 API Key，请确认权限限制里勾了「豆包语音」。";
   }
   return `上游连接失败：\n${lines.join("\n")}${hint}`;
 }
@@ -277,7 +291,7 @@ async function handleVoice(request, env) {
     const result = await openUpstream(apiKey, appId, sessionId);
     if (!result.ok) {
       console.log(`[voice] upstream handshake failed (${result.failures.length} attempts)`);
-      fail(upstreamFailureMessage(result.failures, appId));
+      fail(upstreamFailureMessage(result.failures));
       return;
     }
     upstream = result.ws;
@@ -409,7 +423,7 @@ async function handleCheckKey(request, env) {
     return json({ok: true, message: `Key 有效，火山引擎已接受握手（用的是${result.label}）。`}, 200, env);
   }
 
-  return json({ok: false, error: upstreamFailureMessage(result.failures, appId)}, 200, env);
+  return json({ok: false, error: upstreamFailureMessage(result.failures)}, 200, env);
 }
 
 // ── 声音复刻（HTTP） ───────────────────────────────────────
