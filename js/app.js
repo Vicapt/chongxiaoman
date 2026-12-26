@@ -88,6 +88,8 @@ const els = {
   forceCommitBtn: document.querySelector("#forceCommitBtn"),
   meterFill: document.querySelector("#meterFill"),
   recordHint: document.querySelector("#recordHint"),
+  wakeHint: document.querySelector("#wakeHint"),
+  micWakeDot: document.querySelector("#micWakeDot"),
   status: document.querySelector("#status"),
   messages: document.querySelector("#messages"),
   events: document.querySelector("#events"),
@@ -151,6 +153,8 @@ let heroConnectTimer = null;
 let errorToastTimer = null;
 let errorToastEndCallOnClose = false;
 let keepCallPageOnDisconnect = false;
+// 这一轮是否真的建立过通话（用来决定断开后要不要进唤醒模式）
+let hadLiveSession = false;
 let preservedQaScrollTop = null;
 const API_KEY_STORAGE_KEY = "seeduplex_demo_api_key";
 const APP_ID_STORAGE_KEY = "seeduplex_demo_app_id";
@@ -188,6 +192,27 @@ const INPUT_AUDIO_FRAME_MS = 20;
 const INPUT_AUDIO_FRAME_BYTES = INPUT_SAMPLE_RATE * INPUT_BYTES_PER_SAMPLE * INPUT_AUDIO_FRAME_MS / 1000;
 const RECORDER_BUFFER_SIZE = 1024;
 const SILENCE_FRAME_BYTES = new Uint8Array(INPUT_AUDIO_FRAME_BYTES);
+
+// ── 语音唤醒（本地 VAD） ───────────────────────────────────
+//
+// 老人说话慢、反应慢，通话结束就退回主界面等于把上下文丢了。
+// 所以通话结束后留在通话页，麦克风继续开着，在本地判断「有没有人在说话」，
+// 一检测到人声就自动重连 —— 并且把上一次的 session.id 带回去，
+// 服务端默认保留最近 20 轮问答，上下文就接上了。
+
+const WAKE_RMS_MIN = 0.01; // 绝对下限，约 -40dBFS，再小声就当环境噪声
+const WAKE_NOISE_FACTOR = 3.0; // 判定阈值 = 噪声底 × 这个倍数
+const WAKE_SPEECH_FRAMES = 4; // 连续多少个回调判定为「有人在说话」
+const WAKE_SILENCE_FRAMES = 60; // 静音多少个回调后回到待唤醒状态
+const WAKE_COOLDOWN_MS = 1500; // 触发重连后的冷却，避免连着触发
+
+let wakeListening = false;
+let wakeReconnecting = false;
+let wakeNoiseFloor = 0.008;
+let wakeSpeechHits = 0;
+let wakeSilenceHits = 0;
+let wakeLastTriggerAt = 0;
+
 let cachedCloneVoices = loadCloneVoices();
 
 function clampNumber(value, min, max, fallback = min) {
@@ -1308,6 +1333,81 @@ function sendNextInputAudioFrame() {
   scheduleNextInputAudioFrame();
 }
 
+// ── 语音唤醒 ───────────────────────────────────────────────
+
+function setWakeHint(text) {
+  if (!els.wakeHint) return;
+  const label = els.wakeHint.querySelector(".wake-text");
+  if (label) label.textContent = text || "我还在这儿，你说话我就接着聊";
+  els.wakeHint.hidden = !text;
+}
+
+// 进入「等你说话」状态：麦克风继续开着，本地听声音
+function enterWakeListening() {
+  if (wakeListening) return;
+  if (!els.apiKey.value.trim()) return;
+  wakeListening = true;
+  wakeReconnecting = false;
+  wakeSpeechHits = 0;
+  wakeSilenceHits = 0;
+  wakeNoiseFloor = 0.008;
+  // 别把等待期间攒下的音频留给下一次通话
+  clearInputAudioBuffer();
+  setWakeHint("我还在这儿，你说话我就接着聊");
+  els.micWakeDot.classList.add("is-on");
+}
+
+function exitWakeListening() {
+  if (!wakeListening) return;
+  wakeListening = false;
+  wakeSpeechHits = 0;
+  wakeSilenceHits = 0;
+  setWakeHint("");
+  els.micWakeDot.classList.remove("is-on");
+}
+
+// 本地能量检测：判断是不是有人在说话
+function detectWakeSpeech(rms) {
+  // 噪声底自适应：安静时快速跟着环境走，有人说话时慢慢跟着抬
+  if (rms < wakeNoiseFloor) wakeNoiseFloor = wakeNoiseFloor * 0.9 + rms * 0.1;
+  else wakeNoiseFloor = wakeNoiseFloor * 0.995 + rms * 0.005;
+
+  const threshold = Math.max(WAKE_RMS_MIN, wakeNoiseFloor * WAKE_NOISE_FACTOR);
+  if (rms >= threshold) {
+    wakeSpeechHits += 1;
+    wakeSilenceHits = 0;
+  } else {
+    wakeSilenceHits += 1;
+    if (wakeSilenceHits > WAKE_SILENCE_FRAMES) wakeSpeechHits = 0;
+  }
+  return wakeSpeechHits >= WAKE_SPEECH_FRAMES;
+}
+
+// 检测到人声 → 自动重连并接上上一轮的上下文
+async function resumeAfterWake() {
+  if (wakeReconnecting || sessionId) return;
+  const now = Date.now();
+  if (now - wakeLastTriggerAt < WAKE_COOLDOWN_MS) return;
+  wakeLastTriggerAt = now;
+  wakeReconnecting = true;
+  exitWakeListening();
+  setWakeHint("听到了，接着聊…");
+  addMessage("tool", "检测到说话声，正在自动接回上一轮对话…");
+  try {
+    await startVoiceSession({resume: true});
+    wakeReconnecting = false;
+  } catch (err) {
+    wakeReconnecting = false;
+    setWakeHint("没接上，再说一次试试");
+    addMessage("tool", `自动接续失败：${err && err.message ? err.message : err}`);
+    window.setTimeout(() => {
+      // 建连就失败（比如 Key 不对）时 hadLiveSession 会被清掉，
+      // 这时候不能再进唤醒，否则会无限重连重试。
+      if (!sessionId && hadLiveSession) enterWakeListening();
+    }, 1200);
+  }
+}
+
 function startInputAudioFramePump() {
   if (audioFrameTimer || !sessionId) return;
   audioFrameNextAt = performance.now();
@@ -1707,6 +1807,8 @@ function handleVoiceMessage(msg) {
   logInboundEvent(msg);
   if (msg.type === "local.connected" && !autoMicStarted) {
     autoMicStarted = true;
+    hadLiveSession = true;
+    exitWakeListening();
     sessionId = String(msg.session_id || "live");
     try {
       lastRuntimeConfigKey = JSON.stringify(currentRuntimeConfig());
@@ -1717,6 +1819,9 @@ function handleVoiceMessage(msg) {
     currentTurn = null;
     lastTurn = null;
     setConnected(true);
+    // 待机唤醒重连时，录音机还开着，startRecording 会直接返回，
+    // 所以上行节拍器得在这儿重新拉起来，不然麦克风有声音但发不上去。
+    startInputAudioFramePump();
     startRecording().catch(err => {
       recording = false;
       micMuted = true;
@@ -1757,7 +1862,11 @@ function handleVoiceMessage(msg) {
     sessionId = "";
     lastRuntimeConfigKey = "";
     keepCallPageOnDisconnect = false;
-    setConnected(false);
+    // 建连就失败（Key 不对之类）——这种不能进唤醒模式，
+    // 否则会一直重连重试，白烧额度。
+    hadLiveSession = false;
+    exitWakeListening();
+    setConnected(false, {keepCallPage: true});
     const message = [
       `local error: ${msg.message}`,
       msg.status ? `status: ${msg.status}` : "",
@@ -1768,12 +1877,14 @@ function handleVoiceMessage(msg) {
     showErrorToast("通话创建失败", message, {duration: 0, endCallOnClose: true});
   }
   if (msg.type === "local.closed") {
-    stopRecording({commit: false, hint: "连接已断开，实时收音已停止"}).catch(() => {});
     if (pcmPlayer) pcmPlayer.stop().catch(() => {});
     sessionId = "";
     lastRuntimeConfigKey = "";
-    setConnected(false, {keepCallPage: keepCallPageOnDisconnect});
+    // 老人反应慢，别把人直接弹回主界面 —— 留在通话页，
+    // 麦克风继续开着，他再说话就自动接上（上下文也还在）。
+    setConnected(false, {keepCallPage: true});
     keepCallPageOnDisconnect = false;
+    if (hadLiveSession) enterWakeListening();
     // 上游自己断的（不是我们主动挂断），得告诉用户为什么，别让人一头雾水
     if (msg.reason === "upstream" && msg.message) {
       addMessage("tool", msg.message);
@@ -1784,14 +1895,15 @@ function handleVoiceMessage(msg) {
 
 function handleVoiceClose() {
   if (!sessionId) return;
-  stopRecording({commit: false, hint: "连接已断开，实时收音已停止"}).catch(() => {});
   if (pcmPlayer) pcmPlayer.stop().catch(() => {});
   addMessage("tool", "语音连接已断开");
   showErrorToast("语音连接断开", "与语音代理的 WebSocket 连接已断开", {endCallOnClose: true});
   sessionId = "";
   lastRuntimeConfigKey = "";
   keepCallPageOnDisconnect = false;
-  setConnected(false);
+  // 同样留在通话页，麦克风留着等他再说话
+  setConnected(false, {keepCallPage: true});
+  if (hadLiveSession) enterWakeListening();
 }
 
 async function postJSON(url, payload, eventMeta = null) {
@@ -2481,8 +2593,24 @@ async function startRecording() {
     if (micMuted) return;
     const input = event.inputBuffer.getChannelData(0);
     let peak = 0;
-    for (let i = 0; i < input.length; i += 1) peak = Math.max(peak, Math.abs(input[i]));
+    let sum = 0;
+    for (let i = 0; i < input.length; i += 1) {
+      const v = input[i];
+      const a = v < 0 ? -v : v;
+      if (a > peak) peak = a;
+      sum += v * v;
+    }
     els.meterFill.style.width = `${Math.min(100, Math.round(peak * 140))}%`;
+
+    // 等待唤醒时只做本地检测，不往缓冲区攒音频
+    if (wakeListening) {
+      const rms = Math.sqrt(sum / Math.max(1, input.length));
+      if (detectWakeSpeech(rms)) {
+        resumeAfterWake().catch(() => {});
+      }
+      return;
+    }
+
     appendInputAudio(downsampleToPcm16(input, recorderContext.sampleRate));
   };
   recorderSource.connect(recorderNode);
@@ -2496,6 +2624,8 @@ async function startRecording() {
 
 async function stopRecording({commit = true, hint = "连接后自动请求麦克风权限，全双工持续上行"} = {}) {
   const hadRecorder = recording || mediaStream || recorderContext || recorderNode || recorderSource || audioFrameTimer;
+  // 麦克风都要关了，待机唤醒自然也没意义
+  exitWakeListening();
   if (!hadRecorder) {
     stopInputAudioFramePump();
     updateMicUi();
@@ -3195,10 +3325,48 @@ els.heroConnectBtn.addEventListener("click", evt => {
   }, 640);
 });
 
+// 建会话。resume = true 时把上一次的 session.id 带回去，接续上下文
+async function startVoiceSession({resume = false} = {}) {
+  const tools = parseToolsJson();
+  let createConfig;
+  try {
+    createConfig = currentCreateConfig();
+  } catch (err) {
+    // 手动发起时报错是对的（提示去填搜索 Key）；
+    // 但待机唤醒是自动行为，不能因为少填一个搜索 Key 就接不回来 —— 那就先把联网关掉。
+    if (!resume) throw err;
+    createConfig = {...currentRuntimeConfig(), dialog_id: currentDialogId()};
+    createConfig.enable_websearch = false;
+    addMessage("tool", "自动接续时缺少搜索 API Key，本次先不开联网。");
+  }
+  if (resume && upstreamSessionId) {
+    // 服务端默认保留最近 20 轮问答，带回 session.id 就能接上
+    createConfig.dialog_id = upstreamSessionId;
+    logEventLine("up", "session.create", `resume=${upstreamSessionId}`);
+  }
+  const toolNames = tools.map(tool => tool.name || (tool.function || {}).name).filter(Boolean).join(",");
+  logEventLine("up", "session.create", `tools=${tools.length}${toolNames ? ` names=${toolNames}` : ""} websearch=${createConfig.enable_websearch ? createConfig.volc_websearch_type : "off"} music=${createConfig.enable_music ? "on" : "off"} proactive=${createConfig.enable_proactive_speak ? "on" : "off"} location=${createConfig.location ? "on" : "off"}`);
+  currentLogid = "";
+  currentTurn = null;
+  lastTurn = null;
+  els.recordHint.textContent = "连接中，成功后将自动请求麦克风权限";
+  addMessage("tool", `dialog_id: ${createConfig.dialog_id || "(自动生成)"}\ntool_root: ${currentToolRoot() || "(未设置)"}\napi_key: ${maskKey(els.apiKey.value)}`);
+  await connectVoice({
+    api_key: els.apiKey.value.trim(),
+    app_id: els.appId.value.trim(),
+    ...createConfig,
+    tool_root: currentToolRoot(),
+    instructions: els.instructions.value,
+    enable_tools: els.enableTools.checked,
+    tools,
+  });
+}
+
 els.connectBtn.addEventListener("click", async () => {
   if (!requireApiKey()) return;
   try {
     keepCallPageOnDisconnect = false;
+    exitWakeListening();
     await stopRecording({commit: false, hint: "准备连接，实时收音已停止"}).catch(() => {});
     if (pcmPlayer) pcmPlayer.stop().catch(() => {});
     closeVoiceSocket();
@@ -3208,24 +3376,7 @@ els.connectBtn.addEventListener("click", async () => {
     stopSilentAudio();
     updateMicUi();
     setConnecting();
-    const tools = parseToolsJson();
-    const createConfig = currentCreateConfig();
-    const toolNames = tools.map(tool => tool.name || (tool.function || {}).name).filter(Boolean).join(",");
-    logEventLine("up", "session.create", `tools=${tools.length}${toolNames ? ` names=${toolNames}` : ""} websearch=${createConfig.enable_websearch ? createConfig.volc_websearch_type : "off"} music=${createConfig.enable_music ? "on" : "off"} proactive=${createConfig.enable_proactive_speak ? "on" : "off"} location=${createConfig.location ? "on" : "off"}`);
-    currentLogid = "";
-    currentTurn = null;
-    lastTurn = null;
-    els.recordHint.textContent = "连接中，成功后将自动请求麦克风权限";
-    addMessage("tool", `dialog_id: ${createConfig.dialog_id || "(自动生成)"}\ntool_root: ${currentToolRoot() || "(未设置)"}\napi_key: ${maskKey(els.apiKey.value)}`);
-    await connectVoice({
-      api_key: els.apiKey.value.trim(),
-      app_id: els.appId.value.trim(),
-      ...createConfig,
-      tool_root: currentToolRoot(),
-      instructions: els.instructions.value,
-      enable_tools: els.enableTools.checked,
-      tools,
-    });
+    await startVoiceSession();
   } catch (err) {
     await stopRecording({commit: false, hint: "连接失败，实时收音已停止"}).catch(() => {});
     if (pcmPlayer) pcmPlayer.stop().catch(() => {});
@@ -3243,7 +3394,9 @@ els.closeBtn.addEventListener("click", async () => {
   if (!sessionId) return;
   rememberQaScroll();
   keepCallPageOnDisconnect = true;
-  await stopRecording({commit: false, hint: "正在断开，实时收音已停止"}).catch(() => {});
+  // 只停掉上行音频，麦克风留着 —— 老人再说话就能自动接上
+  stopSilentAudio();
+  clearInputAudioBuffer();
   els.closeBtn.disabled = true;
   els.callCloseBtn.disabled = true;
   els.recordBtn.disabled = true;
@@ -3260,6 +3413,7 @@ els.closeBtn.addEventListener("click", async () => {
       sessionId = "";
       lastRuntimeConfigKey = "";
       setConnected(false, {keepCallPage: true});
+      if (hadLiveSession) enterWakeListening();
     }
   }, 4000);
 });
@@ -3270,13 +3424,16 @@ els.callCloseBtn.addEventListener("click", evt => {
     els.closeBtn.click();
     return;
   }
+  // 已经在待机状态了 —— 这就是「彻底结束，麦克风也关掉」
   rememberQaScroll();
+  exitWakeListening();
   stopRecording({commit: false}).catch(() => {});
   requestVoiceClose();
   window.setTimeout(closeVoiceSocket, 200);
   sessionId = "";
   lastRuntimeConfigKey = "";
-  setConnected(false, {keepCallPage: true});
+  hadLiveSession = false;
+  setConnected(false, {keepCallPage: false});
 });
 
 els.recordBtn.addEventListener("click", evt => {

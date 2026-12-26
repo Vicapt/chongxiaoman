@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>崇小满 · 实时语音</title>
-  <link rel="stylesheet" href="css/style.css?v=20261226-hangup">
+  <link rel="stylesheet" href="css/style.css?v=20261226-wake">
 </head>
 <body>
   <main class="app">
@@ -83,6 +83,10 @@
           <p id="callDuration" class="call-duration">00:00</p>
           <p class="call-skills">我会认真听你说。</p>
           <p id="recordHint" class="call-mic-label" hidden></p>
+          <p id="wakeHint" class="call-wake-hint" hidden>
+            <span id="micWakeDot" class="mic-wake-dot" aria-hidden="true"></span>
+            <span class="wake-text">我还在这儿，你说话我就接着聊</span>
+          </p>
         </div>
 
         <div class="call-qa-panel">
@@ -420,6 +424,6 @@
     </div>
   </div>
   <script src="js/config.js"></script>
-  <script src="js/app.js?v=20261226-hangup"></script>
+  <script src="js/app.js?v=20261226-wake"></script>
 </body>
 </html>
