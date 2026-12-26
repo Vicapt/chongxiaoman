@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>崇小满 · 实时语音</title>
-  <link rel="stylesheet" href="/style.css?v=20260807-events-light">
+  <link rel="stylesheet" href="css/style.css?v=20260807-events-light">
 </head>
 <body>
   <main class="app">
@@ -34,7 +34,7 @@
             <div class="call-avatar-glow"></div>
             <div class="call-avatar-face">
               <video
-                src="/assets/zhayanv2.mp4"
+                src="assets/zhayanv2.mp4"
                 autoplay
                 muted
                 loop
@@ -67,7 +67,7 @@
           <div class="call-profile-visual">
             <div class="call-profile-avatar">
               <video
-                src="/assets/zhayanv2.mp4"
+                src="assets/zhayanv2.mp4"
                 autoplay
                 muted
                 loop
@@ -286,6 +286,7 @@
         </span>
         <textarea id="toolsJson" rows="10"></textarea>
         <span id="toolsJsonStatus" class="tools-json-status" aria-live="polite"></span>
+        <span class="tools-json-status">当前部署走云端 Worker（读不到你电脑上的文件），本地文件 FC 不会生效。</span>
       </label>
 
       <div class="grid websearch-grid">
@@ -407,7 +408,7 @@
       <p id="errorToastMessage"></p>
     </div>
   </div>
-  <script src="/config.js"></script>
-  <script src="/app.js?v=20261225-node-proxy"></script>
+  <script src="js/config.js"></script>
+  <script src="js/app.js?v=20261226-ws-proxy"></script>
 </body>
 </html>

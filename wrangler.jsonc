@@ -1,0 +1,12 @@
+{
+  // 语音代理 Worker：把浏览器的 WebSocket 转发到火山引擎 Seeduplex，并补上鉴权头。
+  // 网页本身由 GitHub Pages 托管，不走 Worker。
+  "name": "chongxiaoman-voice",
+  "main": "worker.js",
+  "compatibility_date": "2024-09-23"
+
+  // 可选：限制哪些站点能调用这个 Worker（逗号分隔）。不填 = 不限制。
+  // "vars": {
+  //   "ALLOWED_ORIGIN": "https://你的用户名.github.io"
+  // }
+}

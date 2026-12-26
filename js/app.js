@@ -1,5 +1,11 @@
-const API_BASE = String(window.CHONG_API_BASE || "").replace(/\/+$/, "");
-const apiPath = path => `${API_BASE}${path}`;
+// 语音代理（Cloudflare Worker）地址，来自 js/config.js 里的 window.CHONG_WORKER_BASE。
+// 留空 = 与页面同源（本地 wrangler dev 时用）。GitHub Pages 部署时必须填 Worker 地址。
+const WORKER_BASE = String(window.CHONG_WORKER_BASE || "").replace(/\/+$/, "");
+const apiPath = path => `${WORKER_BASE}${path}`;
+const voiceWsUrl = () => {
+  const base = WORKER_BASE || window.location.origin;
+  return `${base.replace(/^http/i, "ws")}/voice`;
+};
 
 const els = {
   app: document.querySelector(".app"),
@@ -92,7 +98,7 @@ const els = {
 const FIXED_MODEL = "1.2.6.1";
 
 let sessionId = "";
-let source = null;
+let socket = null;
 let currentTurn = null;
 let lastTurn = null;
 let pcmPlayer = null;
@@ -101,7 +107,6 @@ let recorderContext = null;
 let recorderNode = null;
 let recorderSource = null;
 let recording = false;
-let sendChain = Promise.resolve();
 let autoMicStarted = false;
 let eventLines = [];
 let audioAppendCount = 0;
@@ -1358,7 +1363,7 @@ function currentCreateConfig() {
 function scheduleSessionUpdate() {
   if (!sessionId) return;
   window.clearTimeout(sessionUpdateTimer);
-  sessionUpdateTimer = window.setTimeout(async () => {
+  sessionUpdateTimer = window.setTimeout(() => {
     let config;
     try {
       config = currentRuntimeConfig();
@@ -1369,11 +1374,10 @@ function scheduleSessionUpdate() {
     if (configKey === lastRuntimeConfigKey) return;
     lastRuntimeConfigKey = configKey;
     const toolNames = config.tools.map(tool => tool.name || (tool.function || {}).name).filter(Boolean).join(",");
-    await postJSON(
-      "/api/session_update",
-      {session_id: sessionId, ...config},
-      {name: "session.update", detail: `voice=${config.voice} speed=${config.speed} loudness=${config.loudness} tools=${config.tools.length}${toolNames ? ` names=${toolNames}` : ""} location=${config.location ? "on" : "off"}`}
-    ).catch(err => addMessage("tool", `session.update failed: ${err.message}`));
+    logEventLine("up", "session.update", `voice=${config.voice} speed=${config.speed} loudness=${config.loudness} tools=${config.tools.length}${toolNames ? ` names=${toolNames}` : ""} location=${config.location ? "on" : "off"}`);
+    if (!sendVoice({type: "update", config})) {
+      addMessage("tool", "session.update failed: 语音连接未就绪");
+    }
   }, 250);
 }
 
@@ -1537,7 +1541,7 @@ function showErrorToast(title, err, options = {}) {
 function closeErrorToast() {
   window.clearTimeout(errorToastTimer);
   els.errorToast.hidden = true;
-  const shouldEndCall = errorToastEndCallOnClose || Boolean(sessionId || source);
+  const shouldEndCall = errorToastEndCallOnClose || Boolean(sessionId || socket);
   errorToastEndCallOnClose = false;
   if (shouldEndCall) endCallAfterErrorToast().catch(() => {});
 }
@@ -1546,18 +1550,171 @@ async function endCallAfterErrorToast() {
   rememberQaScroll();
   await stopRecording({commit: false, hint: "通话已结束，实时收音已停止"}).catch(() => {});
   if (pcmPlayer) await pcmPlayer.stop().catch(() => {});
-  if (source) {
-    source.close();
-    source = null;
-  }
-  const closingSessionId = sessionId;
+  requestVoiceClose();
+  window.setTimeout(closeVoiceSocket, 200);
   sessionId = "";
   lastRuntimeConfigKey = "";
   keepCallPageOnDisconnect = false;
   setConnected(false);
-  if (closingSessionId) {
-    await postJSON("/api/close", {session_id: closingSessionId}, {name: "session.close"}).catch(() => {});
+}
+
+// ---------------------------------------------------------------------------
+// 语音代理连接：单条 WebSocket，替代原来的 REST + SSE
+// ---------------------------------------------------------------------------
+
+function sendVoice(payload) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+  try {
+    if (typeof payload === "string" || payload instanceof ArrayBuffer || ArrayBuffer.isView(payload)) {
+      socket.send(payload);
+    } else {
+      socket.send(JSON.stringify(payload));
+    }
+    return true;
+  } catch (err) {
+    addMessage("tool", `语音发送失败: ${err.message}`);
+    return false;
   }
+}
+
+function requestVoiceClose() {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+  try {
+    socket.send(JSON.stringify({type: "close"}));
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
+function closeVoiceSocket() {
+  if (!socket) return;
+  try {
+    socket.close();
+  } catch (err) {
+    // 忽略关闭异常
+  }
+  socket = null;
+}
+
+async function connectVoice(startPayload) {
+  const url = voiceWsUrl();
+  const ws = new WebSocket(url);
+  ws.binaryType = "arraybuffer";
+  socket = ws;
+  await new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(`连接语音代理超时：${url}`));
+    }, 15000);
+    ws.addEventListener("open", () => {
+      window.clearTimeout(timer);
+      resolve();
+    }, {once: true});
+    ws.addEventListener("error", () => {
+      window.clearTimeout(timer);
+      reject(new Error(`无法连接语音代理：${url}\n请检查 js/config.js 里的 Worker 地址是否填写正确`));
+    }, {once: true});
+  });
+  ws.addEventListener("message", evt => {
+    let msg;
+    try {
+      msg = JSON.parse(evt.data);
+    } catch (err) {
+      return;
+    }
+    handleVoiceMessage(msg);
+  });
+  ws.addEventListener("close", () => {
+    if (socket === ws) socket = null;
+    handleVoiceClose();
+  });
+  ws.send(JSON.stringify({type: "start", ...startPayload}));
+}
+
+function handleVoiceMessage(msg) {
+  logInboundEvent(msg);
+  if (msg.type === "local.connected" && !autoMicStarted) {
+    autoMicStarted = true;
+    sessionId = String(msg.session_id || "live");
+    try {
+      lastRuntimeConfigKey = JSON.stringify(currentRuntimeConfig());
+    } catch (err) {
+      lastRuntimeConfigKey = "";
+    }
+    currentLogid = "";
+    currentTurn = null;
+    lastTurn = null;
+    setConnected(true);
+    startRecording().catch(err => {
+      recording = false;
+      micMuted = true;
+      clearInputAudioBuffer();
+      startInputAudioFramePump();
+      updateMicUi();
+      els.recordHint.textContent = "麦克风启动失败，客户端将继续每 20ms 发送静音帧";
+      setHeroState("麦克风已关", "ok");
+      const message = microphoneErrorMessage(err);
+      addMessage("tool", `${message}\n客户端将继续每 20ms 发送静音帧保持上行。`);
+      showErrorToast("麦克风启动失败", message);
+    });
+  }
+  if (msg.type === "local.session_create") {
+    addJsonDetailsMessage("session.create", msg.event || {});
+  }
+  if (msg.type === "local.session_extension") {
+    addJsonDetailsMessage("session.create", {type: "session.create", extension: msg.extension || {}});
+  }
+  if (msg.type === "local.update_diff") {
+    addMessage("tool", `session.update diff:\n${JSON.stringify(msg.diff, null, 2)}`);
+  }
+  if (msg.type === "upstream.event") handleUpstream(msg);
+  if (msg.type === "upstream.event" && (msg.event || {}).type === "session.closed") {
+    addMessage("tool", "session.closed ack received");
+  }
+  if (msg.type === "upstream.event" && (msg.event || {}).type === "session.updated") {
+    addMessage("tool", "session.updated ack received");
+  }
+  if (msg.type === "local.tool_result") {
+    appendToolResult(msg);
+  }
+  if (msg.type === "local.warning") addMessage("tool", `warning: ${msg.message}`);
+  if (msg.type === "local.error") {
+    stopRecording({commit: false, hint: "连接已断开，实时收音已停止"}).catch(() => {});
+    if (pcmPlayer) pcmPlayer.stop().catch(() => {});
+    closeVoiceSocket();
+    sessionId = "";
+    lastRuntimeConfigKey = "";
+    keepCallPageOnDisconnect = false;
+    setConnected(false);
+    const message = [
+      `local error: ${msg.message}`,
+      msg.status ? `status: ${msg.status}` : "",
+      msg.logid ? `logid: ${msg.logid}` : "",
+      msg.body ? `body: ${msg.body}` : "",
+    ].filter(Boolean).join("\n");
+    addMessage("tool", message);
+    showErrorToast("通话创建失败", message, {duration: 0, endCallOnClose: true});
+  }
+  if (msg.type === "local.closed") {
+    stopRecording({commit: false, hint: "连接已断开，实时收音已停止"}).catch(() => {});
+    if (pcmPlayer) pcmPlayer.stop().catch(() => {});
+    sessionId = "";
+    lastRuntimeConfigKey = "";
+    setConnected(false, {keepCallPage: keepCallPageOnDisconnect});
+    keepCallPageOnDisconnect = false;
+  }
+}
+
+function handleVoiceClose() {
+  if (!sessionId) return;
+  stopRecording({commit: false, hint: "连接已断开，实时收音已停止"}).catch(() => {});
+  if (pcmPlayer) pcmPlayer.stop().catch(() => {});
+  addMessage("tool", "语音连接已断开");
+  showErrorToast("语音连接断开", "与语音代理的 WebSocket 连接已断开", {endCallOnClose: true});
+  sessionId = "";
+  lastRuntimeConfigKey = "";
+  keepCallPageOnDisconnect = false;
+  setConnected(false);
 }
 
 async function postJSON(url, payload, eventMeta = null) {
@@ -2190,7 +2347,6 @@ function downsampleToPcm16(input, inputRate, targetRate = 16000) {
 
 function queueAudio(bytes) {
   if (!sessionId || !bytes.length) return;
-  const payload = {session_id: sessionId, audio: bytesToBase64(bytes)};
   audioAppendCount += 1;
   audioAppendBytes += bytes.length;
   const now = Date.now();
@@ -2201,9 +2357,10 @@ function queueAudio(bytes) {
     audioAppendCount = 0;
     audioAppendBytes = 0;
   }
-  sendChain = sendChain.then(() => postJSON("/api/audio", payload)).catch(err => {
-    addMessage("tool", `audio send failed: ${err.message}`);
-  });
+  // 二进制帧 = 一包 PCM 音频，WebSocket 天然保序，不需要再排队
+  if (!sendVoice(bytes)) {
+    addMessage("tool", "audio send failed: 语音连接未就绪");
+  }
 }
 
 function flushAudioAppendEvent() {
@@ -2218,13 +2375,11 @@ async function forceCommitAudio(detail = "强制判停") {
   const shouldRestartPump = Boolean(audioFrameTimer && recording);
   stopInputAudioFramePump({clearBuffer: false});
   await drainInputAudioBuffer();
-  await sendChain;
   flushAudioAppendEvent();
-  await postJSON(
-    "/api/audio_commit",
-    {session_id: sessionId},
-    {name: "input_audio_buffer.commit", detail}
-  ).catch(err => addMessage("tool", err.message));
+  logEventLine("up", "input_audio_buffer.commit", detail);
+  if (!sendVoice({type: "commit"})) {
+    addMessage("tool", "commit failed: 语音连接未就绪");
+  }
   if (shouldRestartPump && sessionId) startInputAudioFramePump();
 }
 
@@ -2958,8 +3113,7 @@ els.connectBtn.addEventListener("click", async () => {
     keepCallPageOnDisconnect = false;
     await stopRecording({commit: false, hint: "准备连接，实时收音已停止"}).catch(() => {});
     if (pcmPlayer) pcmPlayer.stop().catch(() => {});
-    if (source) source.close();
-    source = null;
+    closeVoiceSocket();
     sessionId = "";
     autoMicStarted = false;
     micMuted = false;
@@ -2969,104 +3123,24 @@ els.connectBtn.addEventListener("click", async () => {
     const tools = parseToolsJson();
     const createConfig = currentCreateConfig();
     const toolNames = tools.map(tool => tool.name || (tool.function || {}).name).filter(Boolean).join(",");
-    const data = await postJSON("/api/session", {
+    logEventLine("up", "session.create", `tools=${tools.length}${toolNames ? ` names=${toolNames}` : ""} websearch=${createConfig.enable_websearch ? createConfig.volc_websearch_type : "off"} music=${createConfig.enable_music ? "on" : "off"} proactive=${createConfig.enable_proactive_speak ? "on" : "off"} location=${createConfig.location ? "on" : "off"}`);
+    currentLogid = "";
+    currentTurn = null;
+    lastTurn = null;
+    els.recordHint.textContent = "连接中，成功后将自动请求麦克风权限";
+    addMessage("tool", `dialog_id: ${createConfig.dialog_id || "(自动生成)"}\ntool_root: ${currentToolRoot() || "(未设置)"}`);
+    await connectVoice({
       api_key: els.apiKey.value.trim(),
       ...createConfig,
       tool_root: currentToolRoot(),
       instructions: els.instructions.value,
       enable_tools: els.enableTools.checked,
       tools,
-    }, {name: "session.create", detail: `tools=${tools.length}${toolNames ? ` names=${toolNames}` : ""} websearch=${createConfig.enable_websearch ? createConfig.volc_websearch_type : "off"} music=${createConfig.enable_music ? "on" : "off"} proactive=${createConfig.enable_proactive_speak ? "on" : "off"} location=${createConfig.location ? "on" : "off"}`});
-    sessionId = data.session_id;
-    lastRuntimeConfigKey = JSON.stringify(currentRuntimeConfig());
-    currentLogid = "";
-    currentTurn = null;
-    lastTurn = null;
-    els.recordHint.textContent = "连接中，成功后将自动请求麦克风权限";
-    addMessage("tool", `session: ${sessionId}${createConfig.dialog_id ? `\ndialog_id: ${createConfig.dialog_id}` : ""}\ntool_root: ${data.tool_root}`);
-    source = new EventSource(apiPath(`/api/events?session_id=${encodeURIComponent(sessionId)}`));
-    source.onmessage = evt => {
-      const msg = JSON.parse(evt.data);
-      logInboundEvent(msg);
-      if (msg.type === "local.connected" && !autoMicStarted) {
-        autoMicStarted = true;
-        setConnected(true);
-        startRecording().catch(err => {
-          recording = false;
-          micMuted = true;
-          clearInputAudioBuffer();
-          startInputAudioFramePump();
-          updateMicUi();
-          els.recordHint.textContent = "麦克风启动失败，客户端将继续每 20ms 发送静音帧";
-          setHeroState("麦克风已关", "ok");
-          const message = microphoneErrorMessage(err);
-          addMessage("tool", `${message}\n客户端将继续每 20ms 发送静音帧保持上行。`);
-          showErrorToast("麦克风启动失败", message);
-        });
-      }
-      if (msg.type === "local.session_create") {
-        addJsonDetailsMessage("session.create", msg.event || {});
-      }
-      if (msg.type === "local.session_extension") {
-        addJsonDetailsMessage("session.create", {type: "session.create", extension: msg.extension || {}});
-      }
-      if (msg.type === "local.update_diff") {
-        addMessage("tool", `session.update diff:\n${JSON.stringify(msg.diff, null, 2)}`);
-      }
-      if (msg.type === "upstream.event") handleUpstream(msg);
-      if (msg.type === "upstream.event" && (msg.event || {}).type === "session.closed") {
-        addMessage("tool", "session.closed ack received");
-      }
-      if (msg.type === "upstream.event" && (msg.event || {}).type === "session.updated") {
-        addMessage("tool", "session.updated ack received");
-      }
-      if (msg.type === "local.tool_result") {
-        appendToolResult(msg);
-      }
-      if (msg.type === "local.warning") addMessage("tool", `warning: ${msg.message}`);
-      if (msg.type === "local.error") {
-        stopRecording({commit: false, hint: "连接已断开，实时收音已停止"}).catch(() => {});
-        if (pcmPlayer) pcmPlayer.stop().catch(() => {});
-        if (source) source.close();
-        source = null;
-        sessionId = "";
-        lastRuntimeConfigKey = "";
-        keepCallPageOnDisconnect = false;
-        setConnected(false);
-        const message = [
-          `local error: ${msg.message}`,
-          msg.status ? `status: ${msg.status}` : "",
-          msg.logid ? `logid: ${msg.logid}` : "",
-          msg.body ? `body: ${msg.body}` : "",
-        ].filter(Boolean).join("\n");
-        addMessage("tool", message);
-        showErrorToast("通话创建失败", message, {duration: 0, endCallOnClose: true});
-      }
-      if (msg.type === "local.closed") {
-        stopRecording({commit: false, hint: "连接已断开，实时收音已停止"}).catch(() => {});
-        if (pcmPlayer) pcmPlayer.stop().catch(() => {});
-        if (source) source.close();
-        source = null;
-        sessionId = "";
-        lastRuntimeConfigKey = "";
-        setConnected(false, {keepCallPage: keepCallPageOnDisconnect});
-        keepCallPageOnDisconnect = false;
-      }
-    };
-    source.onerror = () => {
-      if (!sessionId) return;
-      stopRecording({commit: false, hint: "连接失败，实时收音已停止"}).catch(() => {});
-      if (pcmPlayer) pcmPlayer.stop().catch(() => {});
-      addMessage("tool", "event stream disconnected");
-      showErrorToast("事件流断开", "event stream disconnected", {endCallOnClose: true});
-      sessionId = "";
-      lastRuntimeConfigKey = "";
-      keepCallPageOnDisconnect = false;
-      setConnected(false);
-    };
+    });
   } catch (err) {
     await stopRecording({commit: false, hint: "连接失败，实时收音已停止"}).catch(() => {});
     if (pcmPlayer) pcmPlayer.stop().catch(() => {});
+    closeVoiceSocket();
     sessionId = "";
     lastRuntimeConfigKey = "";
     keepCallPageOnDisconnect = false;
@@ -3086,7 +3160,8 @@ els.closeBtn.addEventListener("click", async () => {
   els.recordBtn.disabled = true;
   els.forceCommitBtn.disabled = true;
   setHeroState("正在关闭...", "connecting");
-  await postJSON("/api/close", {session_id: sessionId}, {name: "session.close"}).catch(() => {});
+  logEventLine("up", "session.close", "");
+  requestVoiceClose();
   els.recordHint.textContent = "等待 session.closed ack";
 });
 
@@ -3098,6 +3173,8 @@ els.callCloseBtn.addEventListener("click", evt => {
   }
   rememberQaScroll();
   stopRecording({commit: false}).catch(() => {});
+  requestVoiceClose();
+  window.setTimeout(closeVoiceSocket, 200);
   sessionId = "";
   lastRuntimeConfigKey = "";
   setConnected(false, {keepCallPage: true});
