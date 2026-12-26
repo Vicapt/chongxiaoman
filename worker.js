@@ -244,9 +244,13 @@ async function handleVoice(request, env) {
       case "text":
         toUpstream({type: "speech_text_buffer.commit", event_id: eventId(), text: String(msg.text || "")});
         break;
-      case "update":
-        toUpstream(buildUpdate(msg.config || {}));
+      case "update": {
+        const cfg = msg.config || {};
+        // 带上服务端给的 session.id，接续上一轮的上下文
+        if (msg.session_id) cfg.session_id = msg.session_id;
+        toUpstream(buildUpdate(cfg));
         break;
+      }
       case "close":
         toUpstream({type: "session.close"});
         // 上游一般会回 session.closed 后自己断开；兜个底，别把浏览器挂在这儿
@@ -370,6 +374,9 @@ function buildUpdate(d) {
       },
     },
   };
+  // 回传 session.id 就能接续上一次的上下文（服务端默认保留最近 20 轮）
+  const resumeId = String(d.session_id || "").trim();
+  if (resumeId) update.session.id = resumeId;
   const extension = {};
   if (Object.prototype.hasOwnProperty.call(d, "enable_music")) {
     extension.dialog = {extra: {enable_music: bool(d.enable_music) && !/^S[_-]/i.test(voice)}};

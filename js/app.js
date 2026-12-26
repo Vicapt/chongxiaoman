@@ -102,6 +102,8 @@ const els = {
 const FIXED_MODEL = "1.2.6.1";
 
 let sessionId = "";
+// 服务端 session.created 返回的真实 session.id（= dialog.id），用于接续上下文
+let upstreamSessionId = "";
 let socket = null;
 let currentTurn = null;
 let lastTurn = null;
@@ -1419,7 +1421,7 @@ function scheduleSessionUpdate() {
     lastRuntimeConfigKey = configKey;
     const toolNames = config.tools.map(tool => tool.name || (tool.function || {}).name).filter(Boolean).join(",");
     logEventLine("up", "session.update", `voice=${config.voice} speed=${config.speed} loudness=${config.loudness} tools=${config.tools.length}${toolNames ? ` names=${toolNames}` : ""} location=${config.location ? "on" : "off"}`);
-    if (!sendVoice({type: "update", config})) {
+    if (!sendVoice({type: "update", config, session_id: upstreamSessionId})) {
       addMessage("tool", "session.update failed: 语音连接未就绪");
     }
   }, 250);
@@ -3020,6 +3022,15 @@ function enqueueOutputAudio(event) {
 function handleUpstream(msg) {
   const event = msg.event || {};
   switch (event.type) {
+    case "session.created": {
+      // 服务端返回的 session.id 就是 dialog.id，留着可以接续上下文
+      const realId = String((event.session || {}).id || "");
+      if (realId) {
+        upstreamSessionId = realId;
+        addMessage("tool", `服务端已建立会话：${realId}`);
+      }
+      break;
+    }
     case "conversation.item.input_audio_transcription.started":
       if (pcmPlayer) pcmPlayer.stop().catch(() => {});
       pcmPlayer = null;
