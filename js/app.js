@@ -57,6 +57,7 @@ const els = {
   webSearchType: document.querySelector("#webSearchType"),
   webSearchApiKeyField: document.querySelector("#webSearchApiKeyField"),
   webSearchApiKey: document.querySelector("#webSearchApiKey"),
+  fillWebSearchKeyBtn: document.querySelector("#fillWebSearchKeyBtn"),
   enableMusic: document.querySelector("#enableMusic"),
   enableProactiveSpeak: document.querySelector("#enableProactiveSpeak"),
   openLocationMapBtn: document.querySelector("#openLocationMapBtn"),
@@ -865,7 +866,45 @@ function syncWebSearchControls() {
   els.webSearchType.disabled = !els.enableWebSearch.checked;
   els.webSearchApiKeyField.hidden = !needsKey;
   els.webSearchApiKey.disabled = !needsKey;
+  els.fillWebSearchKeyBtn.hidden = !needsKey;
   els.webSearchApiKey.placeholder = needsKey ? "请输入 volc_websearch_api_key" : "联网关闭时无需填写";
+}
+
+// 联网搜索的 key 常常就是上面那个火山引擎 API Key，给个一键填入，省得找半天
+els.fillWebSearchKeyBtn.addEventListener("click", () => {
+  const value = els.apiKey.value.trim();
+  if (!value) {
+    els.apiKey.focus();
+    addMessage("tool", "上面的火山引擎 API Key 还是空的，先填它。");
+    return;
+  }
+  els.webSearchApiKey.value = value;
+  localStorage.setItem(WEBSEARCH_API_KEY_STORAGE_KEY, value);
+  addMessage("tool", "已把上方的火山引擎 API Key 填进「搜索 API Key」。");
+});
+
+// 搜索 key 填错地方是最常见的坑：报错时直接把光标带到那个框
+function requireWebSearchApiKey() {
+  if (!els.enableWebSearch.checked || !webSearchTypeNeedsKey()) return "";
+  let value = els.webSearchApiKey.value.trim();
+  if (!value) {
+    // 联网搜索用的 key 一般就是上面那个火山引擎(方舟) API Key，直接沿用，省得填两遍
+    value = els.apiKey.value.trim();
+    if (!value) {
+      syncWebSearchControls();
+      els.webSearchApiKey.focus();
+      els.webSearchApiKey.scrollIntoView({behavior: "smooth", block: "center"});
+      throw new Error(
+        `「联网类型」选了 ${els.webSearchType.value}，必须填「搜索 API Key」。\n` +
+          `它和页面最上面的「火山引擎 API Key」是两个不同的输入框。\n` +
+          `搜索 key 要填在左侧设置面板「联网类型」下面那个框里（已帮你定位过去）。`,
+      );
+    }
+    els.webSearchApiKey.value = value;
+    localStorage.setItem(WEBSEARCH_API_KEY_STORAGE_KEY, value);
+    addMessage("tool", "「搜索 API Key」留空，已自动沿用上方的火山引擎 API Key。");
+  }
+  return value;
 }
 
 function webSearchTypeNeedsKey() {
@@ -1345,15 +1384,13 @@ function currentRuntimeConfig() {
 }
 
 function currentCreateConfig() {
-  if (els.enableWebSearch.checked && webSearchTypeNeedsKey() && !els.webSearchApiKey.value.trim()) {
-    throw new Error(`${els.webSearchType.value} 需要填写搜索 API Key`);
-  }
+  const volcWebsearchApiKey = requireWebSearchApiKey();
   return {
     ...currentRuntimeConfig(),
     dialog_id: currentDialogId(),
     enable_websearch: els.enableWebSearch.checked,
     volc_websearch_type: els.webSearchType.value,
-    volc_websearch_api_key: webSearchTypeNeedsKey() ? els.webSearchApiKey.value.trim() : "",
+    volc_websearch_api_key: volcWebsearchApiKey,
     enable_music: els.enableMusic.checked && !isMusicForcedOffVoice(),
     enable_proactive_speak: els.enableProactiveSpeak.checked,
     location: currentLocationConfig(),
