@@ -3589,6 +3589,7 @@ function enqueueOutputAudio(event) {
   if (!pcmPlayer) pcmPlayer = createOutputAudioPlayer();
   const audio = event.audio || event.delta || "";
   if (!audio) return;
+  aiSpeaking = true;
   pcmPlayer.enqueue(base64ToBytes(audio)).catch(err => {
     addMessage("tool", `audio playback failed: ${err.message}`);
     showErrorToast("音频播放失败", err);
@@ -3601,6 +3602,8 @@ function handleUpstream(msg) {
     case "session.created": {
       // 上游会话建好了，现在才允许往上行推音频
       upstreamReady = true;
+      aiSpeaking = false;
+      audioMuted = false; // 新会话，一切恢复正常
       if (sessionId && !audioFrameTimer) startInputAudioFramePump();
       // 服务端返回的 session.id 就是 dialog.id，留着可以接续上下文
       const realId = String((event.session || {}).id || "");
@@ -3669,6 +3672,7 @@ function handleUpstream(msg) {
       setHeroState(recording && !micMuted ? "正在听..." : "已连接", recording && !micMuted ? "listening" : "ok");
       break;
     case "response.output_text.delta":
+      aiSpeaking = true;
       appendAnswer(extractEventText(event));
       break;
     case "response.output_text.done":
@@ -3676,6 +3680,7 @@ function handleUpstream(msg) {
       break;
     case "response.done":
       aiSpeaking = false;
+      audioMuted = false; // 这一轮结束了，上游补发的残音也该放完了
       if (currentTurn && currentTurn.answer) finishAnswer("");
       appendResponseDoneDetails(event);
       break;
