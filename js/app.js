@@ -245,6 +245,30 @@ let wakeSilenceHits = 0;
 let wakeLastTriggerAt = 0;
 // 待机时把麦克风音频存在本地，唤醒成功后补发给模型，
 // 否则模型只听见「有人开口」，听不到老人到底说了什么。
+// ── 打断策略 ───────────────────────────────────────────────
+//
+// 上游只要「觉得有人开口」就会下发 transcription.started —— 电视声、
+// 咳嗽、门响都会触发。以前收到就立刻停 AI 的播报，AI 的回答常被半句掐掉。
+// 现在先开一个待确认窗口，确认是「真人一直在说话」才真的打断：
+//   1. 上游转写出了字（≥ BARGE_IN_MIN_CHARS 个字）；
+//   2. 本地麦克风那边，同一句话连续说了 ≥ BARGE_IN_SPEECH_MS 毫秒；
+//   3. 两条都成立才打断 AI；否则判为噪声，放过 AI：不打断、不清空对话记录。
+// 一定要两条都成立，是因为单看任何一条都会误伤：
+//   · 只有转写 → 电视里的说话声也会被转写出来；
+//   · 只有音量 → 咳嗽、关门、街上车声也能超过音量门限。
+const BARGE_IN_MIN_CHARS = 3;      // 几个字才可能算「说了话」
+const BARGE_IN_SPEECH_MS = 600;    // 同一句话连续说多久算「持续说话」
+const BARGE_IN_GRACE_MS = 1800;    // 等多久还没确认，就当噪声放过
+const BARGE_IN_SILENCE_MS = 800;   // 安静多久算「这句话说完了」
+const BARGE_IN_HISTORY = 64;       // 噪声底自适应看多少帧（约一秒多）
+let bargeIn = null;          // {chars, text, timer}
+let liveSpeechFloor = 0.008; // 本地噪声底
+let liveVoiceMs = 0;        // 这一句话里，人声一共说了多久（允许句中停顿）
+let liveSilenceMs = 0;       // 已经安静了多久
+let liveRmsHistory = [];     // 最近几帧的音量，用来估噪声底
+let aiSpeaking = false;      // 小满现在是不是正在出声
+let audioMuted = false;      // 打断后先丢掉上游还在补发的音频，等下一轮回答再放
+
 let wakeAudioChunks = [];
 let wakeAudioBytes = 0;
 // 新会话建好后要不要让小满先打招呼（待机唤醒重连时不打）
@@ -1887,6 +1911,93 @@ function showErrorToast(title, err, options = {}) {
 // 通话页里的轻提示：不遮屏、不抢焦点，几秒后自己消失。
 // 老人正在用这个页面，模态框会把他挡在门外。
 let callNoticeTimer = null;
+// 关掉待确认窗口（噪声放行、或者会话结束时）
+function clearBargeInWindow() {
+  if (bargeIn && bargeIn.timer) window.clearTimeout(bargeIn.timer);
+  bargeIn = null;
+}
+
+// 本地「真人在说话」判定。
+// 噪声底取最近一秒多里比较安静的那一截（20% 分位），这样：
+//   · 房间里安静时，门槛压得很低，人一开口就能被听见；
+//   · 电视、风扇、街上车声这种持续底噪，会把门槛抬起来挡住自己。
+// 用分位而不是「跟着最高音量走」，是为了不让说话声把自己的门槛顶高。
+function trackLiveSpeech(rms, frameMs) {
+  liveRmsHistory.push(rms);
+  if (liveRmsHistory.length > BARGE_IN_HISTORY) liveRmsHistory.shift();
+
+  if (liveRmsHistory.length >= 12) {
+    const sorted = liveRmsHistory.slice().sort((a, b) => a - b);
+    const quiet = sorted[Math.floor(sorted.length * 0.2)];
+    liveSpeechFloor += (quiet - liveSpeechFloor) * 0.2;
+    if (liveSpeechFloor < 0.004) liveSpeechFloor = 0.004;
+    if (liveSpeechFloor > 0.06) liveSpeechFloor = 0.06;
+  }
+
+  const threshold = Math.max(liveSpeechFloor * 2.5, 0.012);
+  if (rms > threshold) {
+    // 人声时长是累计的：说话中间停顿一下没关系，
+    // 只要这一句话里的人声够长，就算「一直在说话」。
+    liveVoiceMs += frameMs;
+    liveSilenceMs = 0;
+  } else {
+    liveSilenceMs += frameMs;
+    if (liveSilenceMs > BARGE_IN_SILENCE_MS) {
+      // 安静够久了，这句话算说完了，重新计
+      liveVoiceMs = 0;
+      liveRmsHistory = [];
+    }
+  }
+  // 只有上游已经报「检测到语音起点」（bargeIn 存在）时，
+  // 本地这条线才允许确认打断 —— 孤立的噪声永远不会停掉 AI。
+  if (bargeIn && liveVoiceMs >= BARGE_IN_SPEECH_MS) {
+    confirmBargeIn();
+  }
+}
+
+// 收到「可能有人在说话」：先开窗口，别急着打断 AI
+function openBargeInWindow() {
+  clearBargeInWindow();
+  bargeIn = {chars: 0, text: "", timer: null};
+  bargeIn.timer = window.setTimeout(() => {
+    const text = bargeIn ? bargeIn.text : "";
+    clearBargeInWindow();
+    // 只转写出一两个字的，多半是噪声：不打断 AI，
+    // 但把听到的字显示出来，别让老人以为自己说的话丢了。
+    if (text) setQuestion(text);
+  }, BARGE_IN_GRACE_MS);
+}
+
+// 够不够格打断 AI？
+// 两个条件要同时成立：
+//   1. 上游确实转写出了字（≥3 个字）—— 说明那边听到了像人话的东西；
+//   2. 本地这边有「持续人声」证据（连续 ≥600ms 明显高于噪声底）——
+//      环境的持续杂音（电视、风扇、街上车声）会被自适应噪声底压住，
+//      凑不齐「持续人声」，所以只有真人一直说话才算数。
+// 只有字数、没有持续人声的，一律放过 AI。
+function shouldConfirmBargeIn(chars) {
+  return chars >= BARGE_IN_MIN_CHARS && liveVoiceMs >= BARGE_IN_SPEECH_MS;
+}
+
+// 确认是真人说话 —— 这时才打断 AI
+function confirmBargeIn() {
+  if (!bargeIn) return;
+  const text = bargeIn.text;
+  clearBargeInWindow();
+  if (pcmPlayer) pcmPlayer.stop().catch(() => {});
+  pcmPlayer = null;
+  // 只有小满正在出声的时候才需要通知上游把这一轮掐掉。
+  // 万一老人只是在正常提问（回答还没开始播），千万别取消 ——
+  // 否则会把小满正要给这句话的回答也一起取消了。
+  if (aiSpeaking) {
+    audioMuted = true;
+    sendVoice({type: "cancel"});
+    logEventLine("up", "response.cancel", "真人说话，打断当前回答");
+  }
+  resetTurnForSpeech();
+  if (text) setQuestion(text);
+}
+
 function showCallNotice(text, ms = 5000) {
   if (!els.callNotice) return;
   els.callNotice.textContent = String(text || "").trim();
@@ -2120,6 +2231,9 @@ function handleVoiceMessage(msg) {
     showCallNotice("通话没能建立，请检查 API Key 后重试。", 9000);
   }
   if (msg.type === "local.closed") {
+    clearBargeInWindow();
+    aiSpeaking = false;
+    audioMuted = false;
     if (pcmPlayer) pcmPlayer.stop().catch(() => {});
     sessionId = "";
     lastRuntimeConfigKey = "";
@@ -2151,6 +2265,9 @@ function handleVoiceMessage(msg) {
 
 function handleVoiceClose() {
   upstreamReady = false;
+  clearBargeInWindow();
+  aiSpeaking = false;
+  audioMuted = false;
   if (!sessionId) {
     // 连接已经是空的了，但「用户主动结束」的标记要清掉，
     // 否则会污染下一次会话。
@@ -2896,10 +3013,10 @@ async function startRecording() {
       sum += v * v;
     }
     els.meterFill.style.width = `${Math.min(100, Math.round(peak * 140))}%`;
+    const rms = Math.sqrt(sum / Math.max(1, input.length));
 
     // 等待唤醒时只做本地检测，音频先留在本地（唤醒后补发），不往上行缓冲攒
     if (wakeListening) {
-      const rms = Math.sqrt(sum / Math.max(1, input.length));
       pushWakeAudio(downsampleToPcm16(input, recorderContext.sampleRate));
       if (detectWakeSpeech(rms)) {
         trimWakeAudio(WAKE_TRIM_BYTES);
@@ -2907,6 +3024,10 @@ async function startRecording() {
       }
       return;
     }
+
+    // 打断判定用的本地人声检测：跟着麦克风音量走，和上行音频互不影响。
+    const frameMs = (RECORDER_BUFFER_SIZE / Math.max(1, recorderContext.sampleRate)) * 1000;
+    trackLiveSpeech(rms, frameMs);
 
     appendInputAudio(downsampleToPcm16(input, recorderContext.sampleRate));
   };
@@ -2931,6 +3052,10 @@ async function stopRecording({commit = true, hint = "连接后自动请求麦克
     return;
   }
   recording = false;
+  // 麦克风都关了，人声计时也归零
+  liveVoiceMs = 0;
+  liveSilenceMs = 0;
+  liveRmsHistory = [];
   els.recordHint.textContent = commit ? "正在提交音频" : hint;
   els.meterFill.style.width = "0%";
   stopInputAudioFramePump({clearBuffer: false});
@@ -3458,6 +3583,9 @@ function createOutputAudioPlayer() {
 }
 
 function enqueueOutputAudio(event) {
+  // 刚打断过：上游还在把这一轮剩下的音频补过来，先丢掉，
+  // 不然小满又会把半句话接着说出来。
+  if (audioMuted) return;
   if (!pcmPlayer) pcmPlayer = createOutputAudioPlayer();
   const audio = event.audio || event.delta || "";
   if (!audio) return;
@@ -3496,18 +3624,47 @@ function handleUpstream(msg) {
       break;
     }
     case "conversation.item.input_audio_transcription.started":
-      if (pcmPlayer) pcmPlayer.stop().catch(() => {});
-      pcmPlayer = null;
-      resetTurnForSpeech();
+      // 只是「可能有人在开口」——先别打断 AI，等确认
+      openBargeInWindow();
       break;
-    case "conversation.item.input_audio_transcription.delta":
-      setQuestion(extractEventText(event));
+    case "conversation.item.input_audio_transcription.delta": {
+      const text = extractEventText(event);
+      if (!bargeIn) {
+        setQuestion(text);
+        break;
+      }
+      // 待确认：先把字攒着，够字数才算真人开口
+      bargeIn.text += text;
+      bargeIn.chars = bargeIn.text.replace(/\s+/g, "").length;
+      if (shouldConfirmBargeIn(bargeIn.chars)) confirmBargeIn();
       break;
-    case "conversation.item.input_audio_transcription.completed":
-      setQuestion(extractEventText(event));
-      setThinking();
+    }
+    case "conversation.item.input_audio_transcription.completed": {
+      const text = extractEventText(event);
+      if (!bargeIn) {
+        setQuestion(text);
+        setThinking();
+        break;
+      }
+      if (text) {
+        bargeIn.text = text;
+        bargeIn.chars = text.replace(/\s+/g, "").length;
+      }
+      if (shouldConfirmBargeIn(bargeIn.chars)) {
+        confirmBargeIn();
+      } else {
+        // 噪声（或者只有一两个字）：AI 继续把话说完，
+        // 但把听到的字显示出来，别让老人以为自己说的话丢了。
+        clearBargeInWindow();
+        if (text) setQuestion(text);
+      }
       break;
+    }
     case "conversation.item.input_audio_transcription.failed":
+      if (bargeIn) {
+        clearBargeInWindow();
+        break;
+      }
       setQuestion("语音识别失败");
       setHeroState(recording && !micMuted ? "正在听..." : "已连接", recording && !micMuted ? "listening" : "ok");
       break;
@@ -3518,17 +3675,21 @@ function handleUpstream(msg) {
       finishAnswer(extractEventText(event));
       break;
     case "response.done":
+      aiSpeaking = false;
       if (currentTurn && currentTurn.answer) finishAnswer("");
       appendResponseDoneDetails(event);
       break;
     case "response.output_audio.started":
       if (pcmPlayer) pcmPlayer.stop().catch(() => {});
       pcmPlayer = createOutputAudioPlayer();
+      aiSpeaking = true;
+      audioMuted = false; // 新一轮回答开始了，重新放音
       break;
     case "response.output_audio.delta":
       enqueueOutputAudio(event);
       break;
     case "response.output_audio.done":
+      aiSpeaking = false;
       if (pcmPlayer && typeof pcmPlayer.finish === "function") {
         pcmPlayer.finish().catch(err => {
           addMessage("tool", `audio playback failed: ${err.message}`);

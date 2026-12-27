@@ -262,6 +262,10 @@ async function handleVoice(request, env) {
       case "commit":
         toUpstream({type: "input_audio_buffer.commit", event_id: eventId()});
         break;
+      case "cancel":
+        // 真人一直在说话，把当前这一轮回答掐掉（别让小满自顾自说下去）
+        toUpstream({type: "response.cancel", event_id: eventId()});
+        break;
       case "text":
         toUpstream({type: "speech_text_buffer.commit", event_id: eventId(), text: String(msg.text || "")});
         break;
