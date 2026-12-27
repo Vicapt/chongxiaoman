@@ -114,19 +114,29 @@ async function openUpstream(apiKey, appId, sessionId) {
 
   const failures = [];
   for (const attempt of attempts) {
+    // 握手超时只管握手，握手成功就永远不中止。
+    // 以前这里挂的是 AbortSignal.timeout(20000)：那个定时器在 20 秒后照样触发，
+    // 把已经建立好的 WebSocket 一起掐掉 ——
+    // 实测每条上游连接都恰好活 20 秒就以 1006 硬断，
+    // 表现为「小满话说到一半突然断线」，而且服务端一条 error 都不会给。
+    // 现在改成手动 AbortController：只有握手 20 秒还没完成才 abort。
+    const controller = new AbortController();
+    const handshakeTimer = setTimeout(() => controller.abort(), 20000);
     let resp;
     try {
       resp = await fetch(UPSTREAM_URL, {
         headers: attempt.headers,
-        signal: AbortSignal.timeout(20000),
+        signal: controller.signal,
       });
     } catch (err) {
+      clearTimeout(handshakeTimer);
       failures.push({
         label: attempt.label,
         detail: `${err && err.name ? `${err.name}: ` : ""}${err && err.message ? err.message : String(err)}`,
       });
       continue;
     }
+    clearTimeout(handshakeTimer);
     if (resp.webSocket) {
       return {ok: true, ws: resp.webSocket, label: attempt.label};
     }
