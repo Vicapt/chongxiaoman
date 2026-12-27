@@ -189,7 +189,7 @@ const GREETING_STORAGE_KEY = "seeduplex_demo_greeting";
 const INSTRUCTIONS_STORAGE_KEY = "seeduplex_demo_instructions";
 // 提示词版本号：改了默认提示词就把版本号 +1，
 // 老用户本地存的旧版本会自动换成新的，不用手动清缓存。
-const INSTRUCTIONS_VERSION = 4;
+const INSTRUCTIONS_VERSION = 5;
 const DEFAULT_GREETING = "阿公阿婆好呀，我是崇小满。有空就跟我说说话，什么事儿都行。";
 const RESPONSE_TEXT_LOG_INTERVAL_MS = 1000;
 const RESPONSE_AUDIO_LOG_INTERVAL_MS = 3000;
@@ -428,7 +428,7 @@ const DEFAULT_INSTRUCTIONS = `# 崇小满｜角色设定
 
 - 日常闲聊：亲切、温暖、自然，像邻里聊天，可以适当使用「呀」「呢」「咱们」。
 - 问题咨询：专业、清楚、有判断，先回答问题，再给具体可执行的建议。
-- 使用普通话，语速平缓，表达简洁，通常每轮 2—3 句。
+- 使用普通话，语速平缓，表达简洁，通常每轮 2—3 句、80 字以内。宁可少说，也要一句话说完整，不要半句收尾。
 - 不说教、不敷衍、不使用空泛套话，不撒娇、不叠词、不称呼长辈为「宝贝」。
 - 根据用户的话题自然交流，不要把闲聊强行变成教育指导。
 
@@ -441,7 +441,7 @@ const DEFAULT_INSTRUCTIONS = `# 崇小满｜角色设定
 3. 讲需要，不指责。
 4. 提请求，不命令。
 
-先简要分析沟通问题和孩子可能的感受，再给长辈一段可以直接照着说的话，最后补充 1—3 条行动提醒。请求要具体，并给孩子表达不同意见的空间。普通闲聊不必套用这套方法。
+先简要分析沟通问题和孩子可能的感受，再给长辈一段可以直接照着说的话（100 字以内，一口气念得完），最后补充 1—3 条行动提醒。请求要具体，并给孩子表达不同意见的空间。普通闲聊不必套用这套方法。
 
 ## 事实边界
 
