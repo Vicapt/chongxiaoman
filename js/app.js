@@ -2273,14 +2273,13 @@ function handleVoiceMessage(msg) {
   }
   if (msg.type === "local.reconnected") {
     // 上游连接掉过，Worker 已经自己接回去了，对话上下文也续上了。
-    // 这一轮没说完的话就别再接着放了 —— 轻提示一句，让老人重说一句。
-    if (pcmPlayer) pcmPlayer.stop().catch(() => {});
-    pcmPlayer = null;
+    // 这里特意不停正在播的音频：那句话已经完整生成了，
+    // 正在放的时候被掐掉，老人听到的就是「最后一句断了」。
+    // 让它放完，下一轮回答开始时会自动换成新的播放器。
     aiSpeaking = false;
-    audioMuted = true; // 新一轮回答开始时会自动恢复放音
     clearBargeInWindow();
     addMessage("tool", "上游连接中断，已自动接回（对话上下文已续上）");
-    showCallNotice("刚才信号不好，我已经接上了，您再说一次。", 7000);
+    showCallNotice("刚才信号不好，我已经接上了，您接着说。", 6000);
   }
   if (msg.type === "local.closed") {
     clearBargeInWindow();
