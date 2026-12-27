@@ -228,6 +228,10 @@ async function handleVoice(request, env) {
       clearTimeout(upstreamAudioTimer);
       upstreamAudioTimer = null;
     }
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
     upstreamAudioBuffer = new Uint8Array(0);
     try {
       server.close();
@@ -409,6 +413,7 @@ async function handleVoice(request, env) {
   // 重连时把上一次的 session.id 带回去 —— 服务端保留最近 20 轮问答，
   // 老人不用把刚才的话再说一遍。
   async function connectUpstream(isReconnect) {
+    if (closed || closingOnPurpose) return;
     const connectId = eventId();
     console.log(`[voice] connecting upstream reconnect=${isReconnect} attempt=${reconnectAttempts}`);
     const result = await openUpstream(upstreamApiKey, upstreamAppId, connectId);

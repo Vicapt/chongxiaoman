@@ -2101,6 +2101,12 @@ async function connectVoice(startPayload) {
   socket = ws;
   await new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
+      // 超时就把这次连接关掉，别留下半开的僵尸 socket
+      try {
+        ws.close();
+      } catch {
+        /* ignore */
+      }
       reject(new Error(`连接语音代理超时：${url}`));
     }, 15000);
     ws.addEventListener("open", () => {
