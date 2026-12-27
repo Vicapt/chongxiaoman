@@ -189,6 +189,19 @@ async function handleVoice(request, env) {
   let upstreamClosedAck = false;
   // 最后一个收到的上游事件类型 —— 上游突然断开时，用来定位断在哪个环节
   let lastUpstreamEvent = "(none)";
+  // ── 上游断线自动重连 ────────────────────────────────────
+  // 实测：从 Cloudflare 边缘到火山引擎这条 WebSocket 会自己硬断
+  // （code=1006，没有 Close 帧），一通电话能断好几次。
+  // 对老人来说「说着话突然断线」是不能接受的，
+  // 所以代理这边自己重连，并把上一次的 session.id 带回去接上下文，
+  // 浏览器这一侧全程不感知（页面也不用重连）。
+  let upstreamApiKey = "";
+  let upstreamAppId = "";
+  let upstreamConfig = null;
+  let upstreamDialogId = "";
+  let reconnectTimer = null;
+  let reconnectAttempts = 0;
+  const MAX_RECONNECT = 6;
 
   const toBrowser = payload => {
     if (closed) return;
@@ -301,20 +314,78 @@ async function handleVoice(request, env) {
       fail("请先填写火山引擎 API Key");
       return;
     }
+    upstreamApiKey = apiKey;
+    upstreamAppId = String(msg.app_id || "").trim();
+    // 前端把配置放在 msg.config 里；老版本前端是平铺的，这里两种都认
+    upstreamConfig = msg.config || msg;
     const sessionId = eventId();
-    const appId = String(msg.app_id || "").trim();
-    console.log("[voice] connecting upstream");
-    const result = await openUpstream(apiKey, appId, sessionId);
+    toBrowser({type: "local.connected", session_id: sessionId});
+    await connectUpstream(false);
+  }
+
+  // 连上游（首次连接，或断线后重连）。
+  // 重连时把上一次的 session.id 带回去 —— 服务端保留最近 20 轮问答，
+  // 老人不用把刚才的话再说一遍。
+  async function connectUpstream(isReconnect) {
+    const connectId = eventId();
+    console.log(`[voice] connecting upstream reconnect=${isReconnect} attempt=${reconnectAttempts}`);
+    const result = await openUpstream(upstreamApiKey, upstreamAppId, connectId);
     if (!result.ok) {
       console.log(`[voice] upstream handshake failed (${result.failures.length} attempts)`);
+      if (isReconnect) {
+        scheduleReconnect(upstreamFailureMessage(result.failures));
+        return;
+      }
       fail(upstreamFailureMessage(result.failures));
       return;
     }
     upstream = result.ws;
     upstream.accept();
-    console.log(`[voice] upstream accepted via ${result.label}, session=${sessionId}`);
+    console.log(`[voice] upstream accepted via ${result.label}, session=${connectId} reconnect=${isReconnect}`);
+    attachUpstreamHandlers(upstream);
 
-    upstream.addEventListener("message", upstreamEvent => {
+    // 重连时带上上一次的 session.id，服务端就能接着刚才的话继续
+    if (upstreamDialogId && upstreamConfig) upstreamConfig.dialog_id = upstreamDialogId;
+    const create = buildCreate(upstreamConfig || {});
+    if (isReconnect) {
+      reconnectAttempts = 0;
+      // 浏览器这一侧从头到尾没断过，页面不用重连，只提示一句
+      toBrowser({type: "local.reconnected", session_id: connectId});
+    } else {
+      toBrowser({type: "local.session_create", event: create});
+    }
+    toUpstream(create);
+  }
+
+  // 上游突然断了：自己接回去，别把这通电话判死。
+  // 实测从 Cloudflare 边缘到火山引擎这条连接会自己硬断
+  // （code=1006，没有 Close 帧），一次通话能断好几次。
+  function scheduleReconnect(reason) {
+    if (closed || closingOnPurpose) return;
+    if (reconnectTimer) return;
+    if (reconnectAttempts >= MAX_RECONNECT) {
+      console.log("[voice] reconnect give up");
+      toBrowser({
+        type: "local.closed",
+        reason: "upstream",
+        message: "上游语音连接反复断开，重新发起通话再试。",
+      });
+      closeAll();
+      return;
+    }
+    reconnectAttempts += 1;
+    const delay = Math.min(4000, 400 * reconnectAttempts);
+    console.log(`[voice] schedule reconnect attempt=${reconnectAttempts} delay=${delay}ms reason=${reason || "upstream closed"}`);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connectUpstream(true).catch(err => {
+        console.log(`[voice] reconnect error ${err && err.message ? err.message : err}`);
+      });
+    }, delay);
+  }
+
+  function attachUpstreamHandlers(ws) {
+    ws.addEventListener("message", upstreamEvent => {
       const raw =
         typeof upstreamEvent.data === "string"
           ? upstreamEvent.data
@@ -328,6 +399,11 @@ async function handleVoice(request, env) {
       const upstreamType = parsed && parsed.type ? parsed.type : "?";
       lastUpstreamEvent = upstreamType;
       console.log(`[voice] upstream event ${upstreamType}`);
+      if (parsed && parsed.type === "session.created") {
+        // 上游给的 session.id 就是 dialog.id，重连时带回去就能接上上下文
+        const sid = String((parsed.session || {}).id || "");
+        if (sid) upstreamDialogId = sid;
+      }
       if (parsed && parsed.type === "session.closed") {
         // 上游确认了关闭，可以安全断链了
         upstreamClosedAck = true;
@@ -339,32 +415,32 @@ async function handleVoice(request, env) {
       }
       toBrowser({type: "upstream.event", event: parsed});
     });
-    upstream.addEventListener("close", closeEvent => {
+    ws.addEventListener("close", closeEvent => {
       console.log(
         `[voice] upstream closed code=${closeEvent && closeEvent.code} reason=${closeEvent && closeEvent.reason} last=${lastUpstreamEvent} purpose=${closingOnPurpose}`,
       );
-      // 区分「主动挂断」和「上游自己断了」—— 后者要给用户一个说得清的原因
-      toBrowser({
-        type: "local.closed",
-        reason: closingOnPurpose ? "hangup" : "upstream",
-        message: closingOnPurpose
-          ? ""
-          : "上游主动断开了会话（可能是服务端空闲超时，或音频上行节奏不合规）。可以重新发起通话再试。",
-      });
-      closeAll();
+      if (closed || closingOnPurpose) return;
+      if (upstream === ws) upstream = null;
+      scheduleReconnect("upstream closed");
     });
-    upstream.addEventListener("error", errEvent => {
+    ws.addEventListener("error", errEvent => {
       console.log(
         `[voice] upstream error ${errEvent && errEvent.message ? errEvent.message : ""} last=${lastUpstreamEvent}`,
       );
-      toBrowser({type: "local.error", message: "上游语音连接异常"});
+      // 边���一般紧跟着一个 close；万一只有 error 没有 close，
+      // 一秒后主动收掉它，交给重连逻辑处理。
+      setTimeout(() => {
+        if (closed || closingOnPurpose) return;
+        if (upstream !== ws) return;
+        upstream = null;
+        try {
+          ws.close();
+        } catch {
+          /* ignore */
+        }
+        scheduleReconnect("upstream error");
+      }, 1200);
     });
-
-    // 前端把配置放在 msg.config 里；老版本前端是平铺的，这里两种都认
-    const create = buildCreate(msg.config || msg);
-    toBrowser({type: "local.connected", session_id: sessionId});
-    toBrowser({type: "local.session_create", event: create});
-    toUpstream(create);
   }
 
   server.addEventListener("close", closeAll);

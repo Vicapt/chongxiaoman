@@ -256,8 +256,8 @@ let wakeLastTriggerAt = 0;
 // 一定要两条都成立，是因为单看任何一条都会误伤：
 //   · 只有转写 → 电视里的说话声也会被转写出来；
 //   · 只有音量 → 咳嗽、关门、街上车声也能超过音量门限。
-const BARGE_IN_MIN_CHARS = 3;      // 几个字才可能算「说了话」
-const BARGE_IN_SPEECH_MS = 600;    // 同一句话连续说多久算「持续说话」
+const BARGE_IN_MIN_CHARS = 5;      // 几个字才可能算「说了话」（调高 = 更不容易打断）
+const BARGE_IN_SPEECH_MS = 900;    // 同一句话连续说多久算「持续说话」（调高 = 更不容易打断）
 const BARGE_IN_GRACE_MS = 1800;    // 等多久还没确认，就当噪声放过
 const BARGE_IN_SILENCE_MS = 800;   // 安静多久算「这句话说完了」
 const BARGE_IN_HISTORY = 64;       // 噪声底自适应看多少帧（约一秒多）
@@ -1986,13 +1986,13 @@ function confirmBargeIn() {
   clearBargeInWindow();
   if (pcmPlayer) pcmPlayer.stop().catch(() => {});
   pcmPlayer = null;
-  // 只有小满正在出声的时候才需要通知上游把这一轮掐掉。
-  // 万一老人只是在正常提问（回答还没开始播），千万别取消 ——
-  // 否则会把小满正要给这句话的回答也一起取消了。
+  // 这里只停本地播放，不给上游发 response.cancel。
+  // 上游对「回答中途被打断」这件事很敏感，取消事件有可能把整条会话带崩
+  // （实测过：上游连接会硬断 1006）。
+  // 所以：本地不响了，上游让它把话说完 —— 宁可多等几秒，也别把电话弄断。
   if (aiSpeaking) {
     audioMuted = true;
-    sendVoice({type: "cancel"});
-    logEventLine("up", "response.cancel", "真人说话，打断当前回答");
+    logEventLine("up", "local.interrupt", "真人持续说话，本地停止播报（不通知上游）");
   }
   resetTurnForSpeech();
   if (text) setQuestion(text);
@@ -2113,6 +2113,8 @@ async function connectVoice(startPayload) {
     }, {once: true});
   });
   ws.addEventListener("message", evt => {
+    // 自动重连时，旧连接迟到的消息不能影响新会话
+    if (socket !== ws) return;
     let msg;
     try {
       msg = JSON.parse(evt.data);
@@ -2122,7 +2124,8 @@ async function connectVoice(startPayload) {
     handleVoiceMessage(msg);
   });
   ws.addEventListener("close", () => {
-    if (socket === ws) socket = null;
+    if (socket !== ws) return;
+    socket = null;
     handleVoiceClose();
   });
   // 配置必须放在 config 里 —— Worker 是按 msg.config 取的。
@@ -2137,6 +2140,35 @@ async function connectVoice(startPayload) {
       config: startPayload.config || rest,
     }),
   );
+}
+
+// 连接断了以后自动接回来。
+// 老人不该为「网络抖一下」重新说一遍 —— 能续上就续（带 session.id 续上下文），
+// 连着三次都接不上，再退回待机等他开口。
+let autoReconnectAttempts = 0;
+
+async function autoReconnectAfterDrop() {
+  autoReconnectAttempts += 1;
+  if (autoReconnectAttempts > 3) {
+    // 试了三次还接不上：留在通话页待机，麦克风继续开着，
+    // 他再说一句就自动接上（上下文也还在）。
+    callPhase = "standby";
+    setConnected(false, {keepCallPage: true});
+    if (hadLiveSession) enterWakeListening();
+    return;
+  }
+  const delay = Math.min(5000, 800 * autoReconnectAttempts);
+  addMessage("tool", `连接中断，正在自动接回（第 ${autoReconnectAttempts} 次）…`);
+  showCallNotice("刚才信号不好，我正在接回来…", 5000);
+  await new Promise(resolve => window.setTimeout(resolve, delay));
+  try {
+    await startVoiceSession({resume: true});
+    autoReconnectAttempts = 0;
+    showCallNotice("接回来了，您接着说。", 5000);
+  } catch (err) {
+    addMessage(`tool`, `自动接回失败：${err && err.message ? err.message : err}`);
+    await autoReconnectAfterDrop();
+  }
 }
 
 function handleVoiceMessage(msg) {
@@ -2197,7 +2229,11 @@ function handleVoiceMessage(msg) {
   }
   if (msg.type === "local.warning") addMessage("tool", `warning: ${msg.message}`);
   if (msg.type === "local.error") {
-    stopRecording({commit: false, hint: "连接已断开，实时收音已停止"}).catch(() => {});
+    const isReconnecting = callPhase === "reconnecting";
+    // 正在自动接回的时候别关麦克风 —— 关了重连回来也是哑的
+    if (!isReconnecting) {
+      stopRecording({commit: false, hint: "连接已断开，实时收音已停止"}).catch(() => {});
+    }
     if (pcmPlayer) pcmPlayer.stop().catch(() => {});
     closeVoiceSocket();
     sessionId = "";
@@ -2206,9 +2242,14 @@ function handleVoiceMessage(msg) {
     // 建连就失败（Key 不对之类）——这种不能进唤醒模式，
     // 否则会一直重连重试，白烧额度。
     const wasStandby = callPhase === "standby";
-    hadLiveSession = false;
-    exitWakeListening();
-    if (wasStandby) {
+    if (!isReconnecting) {
+      hadLiveSession = false;
+      exitWakeListening();
+    }
+    if (isReconnecting) {
+      // 正在自动接回，别把人踢回主页，继续重试
+      addMessage("tool", "自动接回过程中上游报错，继续重试…");
+    } else if (wasStandby) {
       // 待机唤醒时重连失败 —— 这不算「通话结束」，继续留在这一页等下一声
       callPhase = "standby";
       setConnected(false, {keepCallPage: true});
@@ -2230,6 +2271,17 @@ function handleVoiceMessage(msg) {
     // 不用常驻模态框 —— 会把整个页面盖住，老人连按钮都点不到。
     showCallNotice("通话没能建立，请检查 API Key 后重试。", 9000);
   }
+  if (msg.type === "local.reconnected") {
+    // 上游连接掉过，Worker 已经自己接回去了，对话上下文也续上了。
+    // 这一轮没说完的话就别再接着放了 —— 轻提示一句，让老人重说一句。
+    if (pcmPlayer) pcmPlayer.stop().catch(() => {});
+    pcmPlayer = null;
+    aiSpeaking = false;
+    audioMuted = true; // 新一轮回答开始时会自动恢复放音
+    clearBargeInWindow();
+    addMessage("tool", "上游连接中断，已自动接回（对话上下文已续上）");
+    showCallNotice("刚才信号不好，我已经接上了，您再说一次。", 7000);
+  }
   if (msg.type === "local.closed") {
     clearBargeInWindow();
     aiSpeaking = false;
@@ -2245,12 +2297,14 @@ function handleVoiceMessage(msg) {
       hadLiveSession = false;
       setConnected(false, {keepCallPage: false});
     } else {
-      // 上游自然断开（长时间没声音等）—— 留在通话页待机，
-      // 麦克风继续开着，他再说话就自动接上（上下文也还在）。
+      // 上游/代理连接断了 —— 先自己接回来（带上下文），
+      // 别急着让老人重新说一遍；接不上了再退回待机。
       setConnected(false, {keepCallPage: true});
       if (hadLiveSession) {
-        callPhase = "standby";
-        enterWakeListening();
+        callPhase = "reconnecting";
+        autoReconnectAfterDrop().catch(err => {
+          addMessage("tool", `自动接回出错：${err && err.message ? err.message : err}`);
+        });
       }
     }
     keepCallPageOnDisconnect = false;
