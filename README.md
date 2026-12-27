@@ -210,3 +210,31 @@ Worker → 浏览器：
 - **绝对不要**把 API Key 写进 `js/config.js`、提交进 Git 仓库或贴进截图。
 - 建议用权限受限、可撤销的测试 Key。
 - 演示结束后撤销测试 Key。
+
+
+## 排查记录：模型听不见声音的几个坑
+
+音频上行这条链路断过一次，表现是「打招呼能听见，但说什么都没反应」。三个原因叠在一起：
+
+1. **节拍器回调写错**：`scheduleNextInputAudioFrame()` 里把 `setTimeout` 的回调写成了自己，
+   结果整通电话只发出去了**一帧** 20ms 音频。回调必须是 `sendNextInputAudioFrame`。
+2. **配置没送到 Worker**：前端把配置平铺在 `start` 报文顶层，Worker 按 `msg.config` 取，
+   拿到的是空对象 —— 人设（instructions）、`session.id`（接续上下文）、音色语速全丢。
+3. **音频发早了**：上游要求收到 `session.created` 之后才能上传音频，
+   早到的 `input_audio_buffer.append` 会被丢掉。现在用 `upstreamReady` 拦着。
+
+排查这类问题最快的办法：管理台「交互事件」里看 `↑ input_audio_buffer.append` 的
+`chunk_nums` —— 正常是每秒 50 帧上下；一直停在 1 就是节拍器没在跑。
+页面上也加了看门狗：连上 3 秒内一帧都没发出去会直接提示。
+
+## 本地怎么验证整条链路（不用真实 Key）
+
+这条链路可以完全离线验：用一个假上游 WebSocket 服务顶替火山引擎，
+再用 Chrome 的 `--use-fake-device-for-media-stream --use-file-for-fake-audio-capture=xx.wav`
+喂一段假麦克风音频，然后断言：
+
+- 假上游收到的 `input_audio_buffer.append` 帧数与浏览器发出的相等（音频没在路上丢）；
+- 解出来的 PCM 的 RMS 不为 0（麦克风真的在出声）；
+- 音频第一帧的时间晚于 `session.created`（没抢跑）；
+- `session.create` 里的 `instructions` 非空、`session.id` 按预期带上；
+- 页面上出现 Q/A 卡片和字幕。

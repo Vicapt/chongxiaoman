@@ -166,6 +166,12 @@ let keepCallPageOnDisconnect = false;
 // 用户主动挂断/退出 —— 这种断开不回待机，直接回主页。
 // 上游自然断开（长时间没声音等）才进待机。
 let userEndedCall = false;
+// 上游会话建好（收到 session.created）之前不能往上行推音频 ——
+// 参考实现明确要求「等 session.created 再上传」，
+// 早到的 input_audio_buffer.append 会被上游丢掉，甚至直接把会话搞出错。
+let upstreamReady = false;
+// 累计发出去的音频帧数（看门狗用）
+let audioAppendTotal = 0;
 // 这一轮是否真的建立过通话（用来决定断开后要不要进唤醒模式）
 let hadLiveSession = false;
 // 通话阶段：idle（没通话）/ live（通话中）/ standby（待机，等声音唤醒）
@@ -1427,6 +1433,11 @@ function sendNextInputAudioFrame() {
     stopInputAudioFramePump();
     return;
   }
+  // 上游会话还没建好之前，先空转不发 —— 见 upstreamReady 的说明
+  if (!upstreamReady) {
+    scheduleNextInputAudioFrame();
+    return;
+  }
   queueAudio(nextInputAudioFrame());
   scheduleNextInputAudioFrame();
 }
@@ -1564,7 +1575,22 @@ function scheduleNextInputAudioFrame() {
   if (audioFrameNextAt < now) {
     audioFrameNextAt = now + INPUT_AUDIO_FRAME_MS;
   }
-  audioFrameTimer = window.setTimeout(scheduleNextInputAudioFrame, Math.max(0, audioFrameNextAt - now));
+  // 回调必须是 sendNextInputAudioFrame —— 写成 scheduleNextInputAudioFrame 的话
+  // 定时器只会自己转下去，整通电话只会发出去一帧 20ms 音频，模型什么都听不见。
+  audioFrameTimer = window.setTimeout(sendNextInputAudioFrame, Math.max(0, audioFrameNextAt - now));
+}
+
+// 看门狗：连上以后 3 秒内一帧音频都没发出去，说明上行又断了，
+// 模型听不见声音 —— 这种问题在界面上完全看不出来，必须自己盯。
+function armAudioWatchdog() {
+  const baseline = audioAppendTotal;
+  window.setTimeout(() => {
+    if (!sessionId) return;
+    if (audioAppendTotal - baseline < 10) {
+      addMessage("tool", "警告：连上后 3 秒内没有音频上行，模型听不到声音（上行节拍器可能没在跑）。");
+      showCallNotice("麦克风的声音没送出去，请检查麦克风权限。", 8000);
+    }
+  }, 3000);
 }
 
 function stopInputAudioFramePump({clearBuffer = true} = {}) {
@@ -1954,6 +1980,7 @@ function closeVoiceSocket() {
 }
 
 async function connectVoice(startPayload) {
+  upstreamReady = false;
   if (!WORKER_BASE && /\.github\.io$/i.test(window.location.hostname)) {
     throw new Error("js/config.js 里的 window.CHONG_WORKER_BASE 还没填 Cloudflare Worker 地址，语音连不上。\n请改成 https://你的-worker.workers.dev 后重新发布网页。");
   }
@@ -1987,7 +2014,18 @@ async function connectVoice(startPayload) {
     if (socket === ws) socket = null;
     handleVoiceClose();
   });
-  ws.send(JSON.stringify({type: "start", ...startPayload}));
+  // 配置必须放在 config 里 —— Worker 是按 msg.config 取的。
+  // 以前是平铺在顶层，Worker 拿到的是空对象：人设没传、session.id 没传、
+  // 音色语速也全是默认值。
+  const {api_key, app_id, ...rest} = startPayload;
+  ws.send(
+    JSON.stringify({
+      type: "start",
+      api_key,
+      app_id,
+      config: startPayload.config || rest,
+    }),
+  );
 }
 
 function handleVoiceMessage(msg) {
@@ -2013,6 +2051,7 @@ function handleVoiceMessage(msg) {
     // 待机唤醒重连时，录音机还开着，startRecording 会直接返回，
     // 所以上行节拍器得在这儿重新拉起来，不然麦克风有声音但发不上去。
     startInputAudioFramePump();
+    armAudioWatchdog();
     startRecording().catch(err => {
       recording = false;
       micMuted = true;
@@ -2111,6 +2150,7 @@ function handleVoiceMessage(msg) {
 }
 
 function handleVoiceClose() {
+  upstreamReady = false;
   if (!sessionId) {
     // 连接已经是空的了，但「用户主动结束」的标记要清掉，
     // 否则会污染下一次会话。
@@ -2792,6 +2832,7 @@ function downsampleToPcm16(input, inputRate, targetRate = 16000) {
 
 function queueAudio(bytes) {
   if (!sessionId || !bytes.length) return;
+  audioAppendTotal += 1;
   audioAppendCount += 1;
   audioAppendBytes += bytes.length;
   const now = Date.now();
@@ -3430,6 +3471,9 @@ function handleUpstream(msg) {
   const event = msg.event || {};
   switch (event.type) {
     case "session.created": {
+      // 上游会话建好了，现在才允许往上行推音频
+      upstreamReady = true;
+      if (sessionId && !audioFrameTimer) startInputAudioFramePump();
       // 服务端返回的 session.id 就是 dialog.id，留着可以接续上下文
       const realId = String((event.session || {}).id || "");
       if (realId) {

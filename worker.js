@@ -266,7 +266,7 @@ async function handleVoice(request, env) {
         toUpstream({type: "speech_text_buffer.commit", event_id: eventId(), text: String(msg.text || "")});
         break;
       case "update": {
-        const cfg = msg.config || {};
+        const cfg = msg.config || msg;
         // 带上服务端给的 session.id，接续上一轮的上下文
         if (msg.session_id) cfg.session_id = msg.session_id;
         toUpstream(buildUpdate(cfg));
@@ -348,7 +348,8 @@ async function handleVoice(request, env) {
       toBrowser({type: "local.error", message: "上游语音连接异常"});
     });
 
-    const create = buildCreate(msg.config || {});
+    // 前端把配置放在 msg.config 里；老版本前端是平铺的，这里两种都认
+    const create = buildCreate(msg.config || msg);
     toBrowser({type: "local.connected", session_id: sessionId});
     toBrowser({type: "local.session_create", event: create});
     toUpstream(create);
