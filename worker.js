@@ -556,8 +556,13 @@ function buildCreate(c) {
   };
   if (c.dialog_id) session.id = String(c.dialog_id).trim();
 
-  const extension = {extra: {enable_proactive_speak: bool(c.enable_proactive_speak)}};
-  const dialogExtra = {};
+  // 官方《接入必读》：extension 里放 asr / tts / dialog，
+  // 模型专属参数（联网搜索、音乐、主动开口）统一放在 extension.dialog.extra。
+  // 以前「主动开口」放在 extension.extra（老 S2S 的位置），这里挪到文档位置，
+  // 旧位置也保留一份 —— 服务端不认识的字段会直接忽略，两边都放最稳。
+  const proactiveSpeak = bool(c.enable_proactive_speak);
+  const extension = {extra: {enable_proactive_speak: proactiveSpeak}};
+  const dialogExtra = {enable_proactive_speak: proactiveSpeak};
   if (bool(c.enable_websearch)) {
     dialogExtra.enable_volc_websearch = true;
     dialogExtra.volc_websearch_type = c.volc_websearch_type || "web_2.0";
