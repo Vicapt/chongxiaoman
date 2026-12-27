@@ -187,6 +187,8 @@ async function handleVoice(request, env) {
   let closingOnPurpose = false;
   // 上游已经回过 session.closed 回执
   let upstreamClosedAck = false;
+  // 最后一个收到的上游事件类型 —— 上游突然断开时，用来定位断在哪个环节
+  let lastUpstreamEvent = "(none)";
 
   const toBrowser = payload => {
     if (closed) return;
@@ -323,7 +325,9 @@ async function handleVoice(request, env) {
       } catch {
         parsed = {type: "local.unparsed", raw};
       }
-      console.log(`[voice] upstream event ${parsed && parsed.type ? parsed.type : "?"}`);
+      const upstreamType = parsed && parsed.type ? parsed.type : "?";
+      lastUpstreamEvent = upstreamType;
+      console.log(`[voice] upstream event ${upstreamType}`);
       if (parsed && parsed.type === "session.closed") {
         // 上游确认了关闭，可以安全断链了
         upstreamClosedAck = true;
@@ -335,8 +339,10 @@ async function handleVoice(request, env) {
       }
       toBrowser({type: "upstream.event", event: parsed});
     });
-    upstream.addEventListener("close", () => {
-      console.log(`[voice] upstream closed (purpose=${closingOnPurpose})`);
+    upstream.addEventListener("close", closeEvent => {
+      console.log(
+        `[voice] upstream closed code=${closeEvent && closeEvent.code} reason=${closeEvent && closeEvent.reason} last=${lastUpstreamEvent} purpose=${closingOnPurpose}`,
+      );
       // 区分「主动挂断」和「上游自己断了」—— 后者要给用户一个说得清的原因
       toBrowser({
         type: "local.closed",
@@ -347,8 +353,10 @@ async function handleVoice(request, env) {
       });
       closeAll();
     });
-    upstream.addEventListener("error", () => {
-      console.log("[voice] upstream error");
+    upstream.addEventListener("error", errEvent => {
+      console.log(
+        `[voice] upstream error ${errEvent && errEvent.message ? errEvent.message : ""} last=${lastUpstreamEvent}`,
+      );
       toBrowser({type: "local.error", message: "上游语音连接异常"});
     });
 
