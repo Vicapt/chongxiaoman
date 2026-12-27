@@ -214,6 +214,11 @@ async function handleVoice(request, env) {
   const closeAll = () => {
     if (closed) return;
     closed = true;
+    if (upstreamAudioTimer) {
+      clearTimeout(upstreamAudioTimer);
+      upstreamAudioTimer = null;
+    }
+    upstreamAudioBuffer = new Uint8Array(0);
     try {
       server.close();
     } catch {
@@ -229,6 +234,20 @@ async function handleVoice(request, env) {
     toBrowser({type: "local.error", message, ...(extra || {})});
     closeAll();
   };
+  // ── 上行音频节拍器 ────────────────────────────────────────
+  // 官方《接入必读》要求：音频必须严格按实时节奏发送
+  // （16k/int16 每 20ms 一包 640 字节），
+  // “发送速率偏离实际节奏（过快或过慢）都将触发服务端错误”。
+  // 浏览器里 setTimeout 有几毫秒抖动，页面一卡（播音/解码）还会出现上百毫秒的空洞，
+  // 实测到达上游的间隔标准差 2.95ms、最小 17ms、偶尔 106ms。
+  // 所以节拍器放在 Worker 这里：浏览器发来的字节先攒着，
+  // 由 Worker 不早不晚、每 20ms 整整齐齐发一包给上游。
+  const UPSTREAM_FRAME_BYTES = 640;
+  const UPSTREAM_FRAME_MS = 20;
+  let upstreamAudioBuffer = new Uint8Array(0);
+  let upstreamAudioTimer = null;
+  let upstreamAudioNextAt = 0;
+
   const toUpstream = (payload, echo = true) => {
     if (!upstream) return;
     try {
@@ -239,6 +258,58 @@ async function handleVoice(request, env) {
       fail(`发送失败：${err.message}`);
     }
   };
+
+  // 把浏览器发来的 PCM 攒起来，等节拍器到点再发
+  function enqueueUpstreamAudio(bytes) {
+    if (!bytes || !bytes.length) return;
+    const merged = new Uint8Array(upstreamAudioBuffer.length + bytes.length);
+    merged.set(upstreamAudioBuffer, 0);
+    merged.set(bytes, upstreamAudioBuffer.length);
+    upstreamAudioBuffer = merged;
+    // 攒太多（网络堆积）就丢最旧的，保证实时
+    const maxKeep = UPSTREAM_FRAME_BYTES * 10;
+    if (upstreamAudioBuffer.length > maxKeep) {
+      upstreamAudioBuffer = upstreamAudioBuffer.slice(upstreamAudioBuffer.length - maxKeep);
+    }
+    scheduleUpstreamAudio();
+  }
+
+  function scheduleUpstreamAudio() {
+    if (upstreamAudioTimer || closed) return;
+    const now = Date.now();
+    if (!upstreamAudioNextAt) upstreamAudioNextAt = now + UPSTREAM_FRAME_MS;
+    const delay = Math.max(0, upstreamAudioNextAt - now);
+    upstreamAudioTimer = setTimeout(() => {
+      upstreamAudioTimer = null;
+      flushUpstreamAudioFrame();
+      scheduleUpstreamAudio();
+    }, delay);
+  }
+
+  function flushUpstreamAudioFrame() {
+    const now = Date.now();
+    upstreamAudioNextAt += UPSTREAM_FRAME_MS;
+    if (upstreamAudioNextAt < now) {
+      // 落后了：重新对齐，绝不把积压的帧一次性灌出去
+      upstreamAudioNextAt = now + UPSTREAM_FRAME_MS;
+    }
+    if (!upstream) {
+      // 上游还没接上（正在重连）：这期间的音频丢掉，别攒成突发
+      upstreamAudioBuffer = new Uint8Array(0);
+      return;
+    }
+    let frame;
+    if (upstreamAudioBuffer.length >= UPSTREAM_FRAME_BYTES) {
+      frame = upstreamAudioBuffer.slice(0, UPSTREAM_FRAME_BYTES);
+      upstreamAudioBuffer = upstreamAudioBuffer.slice(UPSTREAM_FRAME_BYTES);
+    } else {
+      // 不够一包：用静音补齐，保证每 20ms 都有包（上游靠这个保活）
+      frame = new Uint8Array(UPSTREAM_FRAME_BYTES);
+      frame.set(upstreamAudioBuffer, 0);
+      upstreamAudioBuffer = new Uint8Array(0);
+    }
+    toUpstream({type: "input_audio_buffer.append", event_id: eventId(), audio: bytesToBase64(frame)}, false);
+  }
 
   // 串行处理浏览器消息：start 需要 await 连上游，期间到达的音频要排队，不能丢
   let chain = Promise.resolve();
@@ -252,9 +323,10 @@ async function handleVoice(request, env) {
   async function onBrowserMessage(event) {
     // 二进制帧 = 一包 PCM 音频（浏览器每 20ms 一包，WebSocket 天然保序）
     if (typeof event.data !== "string") {
-      const audio = bytesToBase64(event.data);
-      if (!audio) return;
-      toUpstream({type: "input_audio_buffer.append", event_id: eventId(), audio}, false);
+      const bytes = toBytes(event.data);
+      if (!bytes || !bytes.length) return;
+      // 先攒着，由节拍器按实时节奏发给上游
+      enqueueUpstreamAudio(bytes);
       return;
     }
 
@@ -355,6 +427,9 @@ async function handleVoice(request, env) {
       toBrowser({type: "local.session_create", event: create});
     }
     toUpstream(create);
+    // 节拍器从这一刻开始跑：哪怕浏览器一时没送来音频，
+    // 也按 20ms 一包静音发给上游，模型靠这个保活（官方要求）。
+    scheduleUpstreamAudio();
   }
 
   // 上游突然断了：自己接回去，别把这通电话判死。
@@ -732,6 +807,14 @@ function bounded(v, low, high, fallback = 0) {
 function cloneStatusName(status) {
   const n = Number.parseInt(status, 10);
   return CLONE_STATUS_NAMES[Number.isFinite(n) ? n : -1] || "Unknown";
+}
+
+function toBytes(data) {
+  if (!data) return null;
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  return null;
 }
 
 function bytesToBase64(buffer) {
