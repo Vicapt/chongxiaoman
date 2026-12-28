@@ -2,6 +2,53 @@
 // 留空 = 与页面同源（本地 wrangler dev 时用）。GitHub Pages 部署时必须填 Worker 地址。
 const WORKER_BASE = String(window.CHONG_WORKER_BASE || "").replace(/\/+$/, "");
 const apiPath = path => `${WORKER_BASE}${path}`;
+
+// ── 安全的本地存储 ─────────────────────────────────────────
+// 小程序 webview、跨站 iframe、无痕模式里，localStorage 可能被直接禁用
+// （抛 SecurityError）。以前这里是裸调用，一旦抛异常整个页面就崩了，
+// 连 Key 都存不住 —— 现在全部走这个包装：
+//   · 能用就用 localStorage（刷新、关掉浏览器都还在）；
+//   · 被禁了就退到内存（页面还能用，但刷新后要重新填，会提示一句）。
+const memoryStore = new Map();
+const storage = (() => {
+  let usable = true;
+  try {
+    const probe = "__cxm_probe__";
+    window.localStorage.setItem(probe, "1");
+    window.localStorage.removeItem(probe);
+  } catch {
+    usable = false;
+  }
+  const read = key => {
+    try {
+      if (usable) {
+        const v = window.localStorage.getItem(key);
+        if (v !== null) return v;
+      }
+    } catch {
+      /* 忽略：落到内存 */
+    }
+    return memoryStore.has(key) ? memoryStore.get(key) : null;
+  };
+  const write = (key, value) => {
+    memoryStore.set(key, value);
+    try {
+      if (usable) window.localStorage.setItem(key, value);
+    } catch {
+      /* 忽略：只留内存 */
+    }
+  };
+  const drop = key => {
+    memoryStore.delete(key);
+    try {
+      if (usable) window.localStorage.removeItem(key);
+    } catch {
+      /* 忽略 */
+    }
+  };
+  return {get: read, set: write, remove: drop, persistent: usable};
+})();
+
 const voiceWsUrl = () => {
   const base = WORKER_BASE || window.location.origin;
   return `${base.replace(/^http/i, "ws")}/voice`;
@@ -435,7 +482,7 @@ function bindColumnResizer(handle, side) {
 function initResizableColumns() {
   bindColumnResizer(els.leftResizeHandle, "left");
   bindColumnResizer(els.rightResizeHandle, "right");
-  localStorage.removeItem(COLUMN_LAYOUT_STORAGE_KEY);
+  storage.remove(COLUMN_LAYOUT_STORAGE_KEY);
   applyColumnLayout(null);
   window.addEventListener("resize", () => {
     if (isResizableColumnsEnabled()) applyColumnLayout(currentColumnLayout());
@@ -564,7 +611,7 @@ function resetToolsJson() {
 
 function resetInstructions() {
   els.instructions.value = DEFAULT_INSTRUCTIONS;
-  localStorage.removeItem(INSTRUCTIONS_STORAGE_KEY);
+  storage.remove(INSTRUCTIONS_STORAGE_KEY);
   scheduleSessionUpdate();
 }
 
@@ -573,7 +620,7 @@ resetToolsJson();
 // 存的是 {version, text}：版本对不上就换成新的默认提示词。
 function loadStoredInstructions() {
   try {
-    const raw = localStorage.getItem(INSTRUCTIONS_STORAGE_KEY);
+    const raw = storage.get(INSTRUCTIONS_STORAGE_KEY);
     if (!raw) return DEFAULT_INSTRUCTIONS;
     const parsed = JSON.parse(raw);
     if (parsed && parsed.version === INSTRUCTIONS_VERSION && parsed.text) return parsed.text;
@@ -581,7 +628,7 @@ function loadStoredInstructions() {
     if (parsed && parsed.text && parsed.customized) return parsed.text;
   } catch (err) {
     // 存的是旧格式（纯字符串）也照样能用
-    const legacy = localStorage.getItem(INSTRUCTIONS_STORAGE_KEY);
+    const legacy = storage.get(INSTRUCTIONS_STORAGE_KEY);
     if (legacy) return legacy;
   }
   return DEFAULT_INSTRUCTIONS;
@@ -591,9 +638,9 @@ function saveInstructions(text) {
   // 跟默认提示词不一样就认为是用户自己改过的，升级时保留
   const customized = text !== DEFAULT_INSTRUCTIONS;
   try {
-    localStorage.setItem(INSTRUCTIONS_STORAGE_KEY, JSON.stringify({version: INSTRUCTIONS_VERSION, text, customized}));
+    storage.set(INSTRUCTIONS_STORAGE_KEY, JSON.stringify({version: INSTRUCTIONS_VERSION, text, customized}));
   } catch (err) {
-    localStorage.setItem(INSTRUCTIONS_STORAGE_KEY, String(text || ""));
+    storage.set(INSTRUCTIONS_STORAGE_KEY, String(text || ""));
   }
 }
 
@@ -604,33 +651,33 @@ els.instructions.addEventListener("input", () => {
 
 // Key 之前就存在本地（input 时就写了），这里读回来，
 // 免得切到「正式使用」后还要回管理台重新填一遍。
-els.apiKey.value = localStorage.getItem(API_KEY_STORAGE_KEY) || "";
+els.apiKey.value = storage.get(API_KEY_STORAGE_KEY) || "";
 // 小满的开场白。改完刷新页面生效。
-els.greetingText.value = localStorage.getItem(GREETING_STORAGE_KEY) || DEFAULT_GREETING;
+els.greetingText.value = storage.get(GREETING_STORAGE_KEY) || DEFAULT_GREETING;
 els.greetingText.addEventListener("input", () => {
-  localStorage.setItem(GREETING_STORAGE_KEY, els.greetingText.value);
+  storage.set(GREETING_STORAGE_KEY, els.greetingText.value);
 });
 els.apiKey.addEventListener("input", () => {
-  localStorage.setItem(API_KEY_STORAGE_KEY, els.apiKey.value);
+  storage.set(API_KEY_STORAGE_KEY, els.apiKey.value);
   if (els.apiKey.value.trim()) clearApiKeyError();
 });
 // App ID 只有老式 Access Token 才用得上，但它不是密钥，可以直接记住
-els.appId.value = localStorage.getItem(APP_ID_STORAGE_KEY) || "";
+els.appId.value = storage.get(APP_ID_STORAGE_KEY) || "";
 els.appId.addEventListener("input", () => {
-  localStorage.setItem(APP_ID_STORAGE_KEY, els.appId.value.trim());
+  storage.set(APP_ID_STORAGE_KEY, els.appId.value.trim());
 });
-els.dialogId.value = localStorage.getItem(DIALOG_ID_STORAGE_KEY) || "";
+els.dialogId.value = storage.get(DIALOG_ID_STORAGE_KEY) || "";
 els.dialogId.addEventListener("input", () => {
-  localStorage.setItem(DIALOG_ID_STORAGE_KEY, els.dialogId.value.trim());
+  storage.set(DIALOG_ID_STORAGE_KEY, els.dialogId.value.trim());
 });
-els.webSearchApiKey.value = localStorage.getItem(WEBSEARCH_API_KEY_STORAGE_KEY) || "";
+els.webSearchApiKey.value = storage.get(WEBSEARCH_API_KEY_STORAGE_KEY) || "";
 els.webSearchApiKey.addEventListener("input", () => {
-  localStorage.setItem(WEBSEARCH_API_KEY_STORAGE_KEY, els.webSearchApiKey.value);
+  storage.set(WEBSEARCH_API_KEY_STORAGE_KEY, els.webSearchApiKey.value);
 });
 
 function loadCloneVoices() {
   try {
-    const parsed = JSON.parse(localStorage.getItem(VOICE_CLONE_STORAGE_KEY) || "[]");
+    const parsed = JSON.parse(storage.get(VOICE_CLONE_STORAGE_KEY) || "[]");
     if (!Array.isArray(parsed)) return [];
     return parsed
       .map(voice => ({
@@ -651,7 +698,7 @@ function loadCloneVoices() {
 }
 
 function persistCloneVoices() {
-  localStorage.setItem(VOICE_CLONE_STORAGE_KEY, JSON.stringify(cachedCloneVoices));
+  storage.set(VOICE_CLONE_STORAGE_KEY, JSON.stringify(cachedCloneVoices));
 }
 
 function cloneStatusText(status, fallback = "") {
@@ -1041,7 +1088,7 @@ els.fillWebSearchKeyBtn.addEventListener("click", () => {
     return;
   }
   els.webSearchApiKey.value = value;
-  localStorage.setItem(WEBSEARCH_API_KEY_STORAGE_KEY, value);
+  storage.set(WEBSEARCH_API_KEY_STORAGE_KEY, value);
   addMessage("tool", "已把上方的 Key 填进「搜索 API Key」。");
 });
 
@@ -1673,7 +1720,7 @@ function generateDialogId() {
 
 function setDialogId(value) {
   els.dialogId.value = String(value || "").trim();
-  localStorage.setItem(DIALOG_ID_STORAGE_KEY, els.dialogId.value);
+  storage.set(DIALOG_ID_STORAGE_KEY, els.dialogId.value);
   els.dialogId.dispatchEvent(new Event("input", {bubbles: true}));
   els.dialogId.dispatchEvent(new Event("change", {bubbles: true}));
 }
@@ -3922,7 +3969,7 @@ function setImmersive(on, {persist = true} = {}) {
   els.app.classList.toggle("immersive", next);
   els.immersiveExitBtn.hidden = !next;
   els.enterImmersiveBtn.textContent = next ? "退出正式使用" : "进入正式使用";
-  if (persist) localStorage.setItem(IMMERSIVE_STORAGE_KEY, next ? "1" : "0");
+  if (persist) storage.set(IMMERSIVE_STORAGE_KEY, next ? "1" : "0");
   if (!sessionId && !wakeListening) {
     // 没在通话：正式使用模式下也是全屏的「开始通话」页，
     // 不能停在一个什么都点不了的空白通话页上。
@@ -3937,7 +3984,7 @@ els.enterImmersiveBtn.addEventListener("click", () => {
 if (els.resetGreetingBtn) {
   els.resetGreetingBtn.addEventListener("click", () => {
     els.greetingText.value = DEFAULT_GREETING;
-    localStorage.setItem(GREETING_STORAGE_KEY, DEFAULT_GREETING);
+    storage.set(GREETING_STORAGE_KEY, DEFAULT_GREETING);
   });
 }
 
@@ -3953,9 +4000,49 @@ if (els.immersiveRecordsBtn) {
   });
 }
 
-// 上次是正式使用模式的话，这次进来直接就是正式使用
-if (localStorage.getItem(IMMERSIVE_STORAGE_KEY) === "1") {
+// ── 直接进入「正式使用」并自动连上 ────────────────────────
+//
+// 用在微信里点外链、小程序原型里嵌网页的场景：
+// 老人打开就是小满，不用再点一次「开始通话」。
+//   ?mode=call   强制进正式使用并自动连接（忽略上次的选择）
+// 不带参数时：上次选过「正式使用」就自动进，而且本地有 Key 就直接连上。
+function callModeRequested() {
+  try {
+    const params = new URLSearchParams(window.location.search || "");
+    const v = String(params.get("mode") || "").toLowerCase();
+    return v === "call" || v === "live" || v === "1" || v === "true";
+  } catch {
+    return false;
+  }
+}
+
+const wantsCallMode = callModeRequested();
+if (wantsCallMode || storage.get(IMMERSIVE_STORAGE_KEY) === "1") {
   setImmersive(true, {persist: false});
+}
+
+if (isImmersive() && els.apiKey.value.trim()) {
+  // 本地有 Key：直接连上
+  window.setTimeout(() => {
+    if (!sessionId) els.connectBtn.click();
+  }, 80);
+} else if (isImmersive()) {
+  // 一次都没填过 Key：回到管理台填一次，之后每次进来都是直接通话
+  setImmersive(false, {persist: false});
+  showCallNotice("请先填一次火山引擎 API Key，之后打开就直接进入通话。", 9000);
+  try {
+    els.apiKey.focus();
+  } catch {
+    /* 忽略 */
+  }
+}
+
+// 存储被浏览器禁了（无痕模式、部分小程序 webview）：页面照常用，
+// 但刷新后 Key 要重新填，先说清楚，别让人以为是自己记错了。
+if (!storage.persistent) {
+  window.setTimeout(() => {
+    showCallNotice("这个浏览器不让保存密钥，刷新后需要重新填一次。", 7000);
+  }, 1200);
 }
 
 els.connectBtn.addEventListener("click", async () => {
