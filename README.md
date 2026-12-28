@@ -100,10 +100,8 @@ https://vicapt.github.io/chongxiaoman/?mode=call&key=你的APIKey
 
 读取后**立刻把地址栏擦掉**（只保留 `?mode=call`），密钥不会留在浏览器历史记录里。
 
-### 另外两种
+### 另外一种
 
-- **本地私有配置**：`js/config.local.js`（在 `.gitignore` 里，只在这台机器上有），
-  写 `window.CHONG_LOCAL_API_KEY = "..."`，本地开发时自动填好，不用手输。
 - **浏览器 localStorage**：在页面上填一次就一直有效（跨站 iframe 按顶层站点分区）。
 
 ## 直接进「正式使用」并自动连上（\?mode=call）

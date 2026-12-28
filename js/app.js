@@ -727,30 +727,6 @@ function notifyParentReady() {
   }
 }
 
-// ── 本地私有配置（js/config.local.js）────────────────────
-//
-// 这个文件被 .gitignore 挡在仓库外，只在这台机器上存在：
-//   window.CHONG_LOCAL_API_KEY = "你的火山引擎 API Key";
-// 作用是本地开发时不用每次手填密钥。
-// 线上（GitHub Pages）上没有这个文件，自动跳过，什么都不会泄露。
-function loadLocalPrivateConfig() {
-  return new Promise(resolve => {
-    const script = document.createElement("script");
-    script.src = "js/config.local.js?t=" + Date.now();
-    script.onload = () => resolve(String(window.CHONG_LOCAL_API_KEY || ""));
-    script.onerror = () => resolve("");
-    document.head.appendChild(script);
-  });
-}
-
-const localConfigReady = loadLocalPrivateConfig().then(key => {
-  if (!key) return "";
-  if (els.apiKey.value.trim()) return key; // 已经有 Key 了，不覆盖
-  els.apiKey.value = key;
-  storage.set(API_KEY_STORAGE_KEY, key);
-  addMessage("tool", "已从本地私有配置 js/config.local.js 读取 API Key");
-  return key;
-});
 // 小满的开场白。改完刷新页面生效。
 els.greetingText.value = storage.get(GREETING_STORAGE_KEY) || DEFAULT_GREETING;
 els.greetingText.addEventListener("input", () => {
@@ -4133,8 +4109,7 @@ function maybeAutoConnect() {
 
 async function bootCallMode() {
   if (!isImmersive()) return;
-  // 等本地私有配置（本地才有），再给父页面一点时间把密钥发过来
-  await localConfigReady;
+  // 给父页面一点时间把密钥发过来
   await new Promise(resolve => window.setTimeout(resolve, 500));
   if (els.apiKey.value.trim()) {
     maybeAutoConnect();
