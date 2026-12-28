@@ -652,6 +652,105 @@ els.instructions.addEventListener("input", () => {
 // Key 之前就存在本地（input 时就写了），这里读回来，
 // 免得切到「正式使用」后还要回管理台重新填一遍。
 els.apiKey.value = storage.get(API_KEY_STORAGE_KEY) || "";
+
+// ── 从外部拿 API Key ──────────────────────────────────────
+//
+// 嵌网页的场景（小程序原型、微信里点外链）有两种拿密钥的方式，
+// 都不用把密钥写进仓库：
+//   1. 父页面 postMessage（推荐）：密钥不出现在任何 URL 里。
+//      父页面收到我们发的 "chongxiaoman:ready" 后，
+//      再回一条 {type:"chongxiaoman:set-key", key:"xxx"}。
+//   2. 链接参数 ?key=xxx（兜底）：读到后立刻把地址栏擦掉，
+//      免得密钥留在浏览器历史记录里。
+// 链接参数一次读全：mode 和 key 都要拿到，
+// 之后再把地址栏擦干净（只擦密钥，mode 留着，方便刷新还是通话模式）。
+const urlParams = (() => {
+  try {
+    return new URLSearchParams(window.location.search || "");
+  } catch {
+    return new URLSearchParams();
+  }
+})();
+
+function applyApiKey(value, source) {
+  const key = String(value || "").trim();
+  if (!key) return false;
+  if (els.apiKey.value.trim() === key) return true;
+  els.apiKey.value = key;
+  storage.set(API_KEY_STORAGE_KEY, key);
+  addMessage("tool", `已从${source}拿到 API Key`);
+  return true;
+}
+
+function readApiKeyFromUrl() {
+  const key = String(urlParams.get("key") || urlParams.get("apikey") || "");
+  if (!key) return false;
+  applyApiKey(key, "链接参数");
+  return true;
+}
+
+// 把密钥从地址栏里擦掉，别留在浏览器历史记录里（mode 保留）
+function scrubKeyFromUrl() {
+  try {
+    const keep = new URLSearchParams();
+    const mode = urlParams.get("mode");
+    if (mode) keep.set("mode", mode);
+    const query = keep.toString();
+    window.history.replaceState(
+      null,
+      "",
+      window.location.pathname + (query ? `?${query}` : "") + window.location.hash,
+    );
+  } catch {
+    /* 忽略 */
+  }
+}
+
+function listenApiKeyFromParent() {
+  window.addEventListener("message", event => {
+    const data = event.data;
+    if (!data || typeof data !== "object") return;
+    if (data.type !== "chongxiaoman:set-key") return;
+    // 只认父页面发来的，别的一律不理
+    if (window.parent === window) return;
+    if (event.source && event.source !== window.parent) return;
+    if (applyApiKey(data.key, "父页面")) maybeAutoConnect();
+  });
+}
+
+function notifyParentReady() {
+  if (window.parent === window) return;
+  try {
+    window.parent.postMessage({type: "chongxiaoman:ready"}, "*");
+  } catch {
+    /* 忽略：父页面没接也没关系 */
+  }
+}
+
+// ── 本地私有配置（js/config.local.js）────────────────────
+//
+// 这个文件被 .gitignore 挡在仓库外，只在这台机器上存在：
+//   window.CHONG_LOCAL_API_KEY = "你的火山引擎 API Key";
+// 作用是本地开发时不用每次手填密钥。
+// 线上（GitHub Pages）上没有这个文件，自动跳过，什么都不会泄露。
+function loadLocalPrivateConfig() {
+  return new Promise(resolve => {
+    const script = document.createElement("script");
+    script.src = "js/config.local.js?t=" + Date.now();
+    script.onload = () => resolve(String(window.CHONG_LOCAL_API_KEY || ""));
+    script.onerror = () => resolve("");
+    document.head.appendChild(script);
+  });
+}
+
+const localConfigReady = loadLocalPrivateConfig().then(key => {
+  if (!key) return "";
+  if (els.apiKey.value.trim()) return key; // 已经有 Key 了，不覆盖
+  els.apiKey.value = key;
+  storage.set(API_KEY_STORAGE_KEY, key);
+  addMessage("tool", "已从本地私有配置 js/config.local.js 读取 API Key");
+  return key;
+});
 // 小满的开场白。改完刷新页面生效。
 els.greetingText.value = storage.get(GREETING_STORAGE_KEY) || DEFAULT_GREETING;
 els.greetingText.addEventListener("input", () => {
@@ -4007,26 +4106,40 @@ if (els.immersiveRecordsBtn) {
 //   ?mode=call   强制进正式使用并自动连接（忽略上次的选择）
 // 不带参数时：上次选过「正式使用」就自动进，而且本地有 Key 就直接连上。
 function callModeRequested() {
-  try {
-    const params = new URLSearchParams(window.location.search || "");
-    const v = String(params.get("mode") || "").toLowerCase();
-    return v === "call" || v === "live" || v === "1" || v === "true";
-  } catch {
-    return false;
-  }
+  const v = String(urlParams.get("mode") || "").toLowerCase();
+  return v === "call" || v === "live" || v === "1" || v === "true";
 }
 
+// 先判断是不是要直接进通话，再从链接里取密钥，最后把密钥从地址栏擦掉
 const wantsCallMode = callModeRequested();
+readApiKeyFromUrl();
+scrubKeyFromUrl();
+listenApiKeyFromParent();
+
 if (wantsCallMode || storage.get(IMMERSIVE_STORAGE_KEY) === "1") {
-  setImmersive(true, {persist: false});
+  // 带 ?mode=call 进来的：把这个选择记下来，刷新后还是直接通话
+  setImmersive(true, {persist: wantsCallMode});
 }
 
-if (isImmersive() && els.apiKey.value.trim()) {
-  // 本地有 Key：直接连上
+// 有 Key 就直接连上（不管 Key 是从哪来的）
+function maybeAutoConnect() {
+  if (!isImmersive()) return;
+  if (sessionId) return;
+  if (!els.apiKey.value.trim()) return;
   window.setTimeout(() => {
     if (!sessionId) els.connectBtn.click();
   }, 80);
-} else if (isImmersive()) {
+}
+
+async function bootCallMode() {
+  if (!isImmersive()) return;
+  // 等本地私有配置（本地才有），再给父页面一点时间把密钥发过来
+  await localConfigReady;
+  await new Promise(resolve => window.setTimeout(resolve, 500));
+  if (els.apiKey.value.trim()) {
+    maybeAutoConnect();
+    return;
+  }
   // 一次都没填过 Key：回到管理台填一次，之后每次进来都是直接通话
   setImmersive(false, {persist: false});
   showCallNotice("请先填一次火山引擎 API Key，之后打开就直接进入通话。", 9000);
@@ -4036,6 +4149,8 @@ if (isImmersive() && els.apiKey.value.trim()) {
     /* 忽略 */
   }
 }
+bootCallMode();
+notifyParentReady();
 
 // 存储被浏览器禁了（无痕模式、部分小程序 webview）：页面照常用，
 // 但刷新后 Key 要重新填，先说清楚，别让人以为是自己记错了。

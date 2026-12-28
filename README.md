@@ -65,6 +65,47 @@ wrangler deploy
 
 `--device` 会打印一个网址和一个验证码，去那个网址输码授权就行。
 
+## 密钥怎么从「外面」传进来
+
+嵌网页（比如小程序原型里用 iframe 开我们的页面）时，密钥写在宿主的 HTML 里，
+两种方式都支持，**都不需要把密钥写进仓库**。
+
+### 方式一：父页面 postMessage（推荐，密钥不出现在任何 URL 里）
+
+我们的页面加载完会往父页面发一条 `{type:"chongxiaoman:ready"}`，
+父页面收到后把密钥发回来即可：
+
+```js
+// 宿主页面的 HTML 里
+<iframe id="f" src="https://vicapt.github.io/chongxiaoman/?mode=call"></iframe>
+<script>
+window.addEventListener("message", function (e) {
+  if (e.data && e.data.type === "chongxiaoman:ready") {
+    e.source.postMessage(
+      {type: "chongxiaoman:set-key", key: "在这里写你的 API Key"},
+      "*",
+    );
+  }
+});
+</script>
+```
+
+收到密钥后：填进输入框 → 存进本地 → 自动连上 → 直接进入通话页。
+
+### 方式二：链接参数 `?key=`（兜底）
+
+```
+https://vicapt.github.io/chongxiaoman/?mode=call&key=你的APIKey
+```
+
+读取后**立刻把地址栏擦掉**（只保留 `?mode=call`），密钥不会留在浏览器历史记录里。
+
+### 另外两种
+
+- **本地私有配置**：`js/config.local.js`（在 `.gitignore` 里，只在这台机器上有），
+  写 `window.CHONG_LOCAL_API_KEY = "..."`，本地开发时自动填好，不用手输。
+- **浏览器 localStorage**：在页面上填一次就一直有效（跨站 iframe 按顶层站点分区）。
+
 ## 直接进「正式使用」并自动连上（\?mode=call）
 
 老人不该每次都点「开始通话」。带这个参数打开，就是**直接进正式使用模式并自动连上**：

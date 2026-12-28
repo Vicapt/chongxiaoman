@@ -2,3 +2,6 @@ node_modules/
 .wrangler/
 .env
 .DS_Store
+
+# 本地私有配置：只在这台机器上有用，绝不能进仓库、绝不能上 GitHub Pages
+js/config.local.js
